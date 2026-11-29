@@ -522,6 +522,8 @@ function createWrapRawTexture(
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
   tex.uScale = uScale;
   tex.vScale = vScale;
+  // Keep high-frequency detail crisp at grazing angles.
+  tex.anisotropicFilteringLevel = 8;
   return tex;
 }
 

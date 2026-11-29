@@ -1552,7 +1552,13 @@ export class EngineManager {
     pipeline.imageProcessing.exposure = 1.12;
     pipeline.imageProcessing.contrast = 1.18;
     pipeline.imageProcessing.vignetteColor = new Color4(0.01, 0.015, 0.025, 0);
-    pipeline.sharpenEnabled = false;
+    pipeline.fxaaEnabled = true;
+    pipeline.sharpenEnabled = true;
+    pipeline.sharpen.edgeAmount = 0.16;
+    pipeline.sharpen.colorAmount = 0.9;
+    pipeline.imageProcessing.vignetteEnabled = true;
+    pipeline.imageProcessing.vignetteWeight = 0.82;
+    pipeline.imageProcessing.vignetteStretch = 0.46;
     this.renderPipeline = pipeline;
   }
 
@@ -2070,8 +2076,10 @@ export class EngineManager {
     this.lastKillerName = null;
     this.lastKillerWeapon = null;
     this.killerBanner = null;
+    this.damageIndicators = [];
     this.player.setDeathLookTarget(null);
     this.player.spawnAt(spawnPos, yawRad);
+    this.weapons.setViewModelVisible(true);
     if (this.sessionMode === 'offline') {
       this.matchManager.setParticipantAlive('player', true, 0);
     }
@@ -2079,13 +2087,13 @@ export class EngineManager {
 
   private setupLighting(): void {
     this.hemiLight = new HemisphericLight('hemiLight', new Vector3(0.15, 1, 0.2), this.scene);
-    this.hemiLight.intensity = 0.54;
+    this.hemiLight.intensity = 0.62;
     this.hemiLight.diffuse = new Color3(0.84, 0.9, 0.98);
     this.hemiLight.groundColor = new Color3(0.18, 0.19, 0.22);
 
     this.sunLight = new DirectionalLight('sunLight', new Vector3(-0.48, -0.82, -0.32), this.scene);
     this.sunLight.position = new Vector3(24, 38, 18);
-    this.sunLight.intensity = 1.56;
+    this.sunLight.intensity = 1.72;
     this.sunLight.diffuse = new Color3(1.0, 0.94, 0.85);
     this.sunLight.shadowMinZ = 2;
     this.sunLight.shadowMaxZ = 120;
@@ -2097,8 +2105,15 @@ export class EngineManager {
     this.shadowGenerator.normalBias = 0.015;
 
     const rim = new DirectionalLight('rimLight', new Vector3(0.5, -0.4, 0.6), this.scene);
-    rim.intensity = 0.34;
+    rim.intensity = 0.42;
     rim.diffuse = new Color3(0.58, 0.76, 0.98);
+
+    // Soft cool fill keeps operators readable in shadow while preserving
+    // directional contrast and metallic edge highlights.
+    const fill = new DirectionalLight('coolFillLight', new Vector3(-0.7, -0.25, 0.55), this.scene);
+    fill.intensity = 0.18;
+    fill.diffuse = new Color3(0.34, 0.52, 0.82);
+    fill.specular = new Color3(0.14, 0.22, 0.38);
   }
 
   private clearBombVisuals(): void {
