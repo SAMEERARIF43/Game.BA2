@@ -957,7 +957,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
         {activeTab === 'maps' && (
           <div className="flex min-h-0 flex-1 items-start">
-            <div className="flex max-h-full w-full max-w-3xl flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-4 sm:p-5">
+            <div className="flex max-h-full w-full max-w-3xl flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-4 backdrop-blur-md sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
                 <div>
                   <div className="font-mono-tabular text-[10px] font-bold tracking-widest text-amber-400">

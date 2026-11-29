@@ -433,6 +433,12 @@ export class MapBuildContext {
     mat.albedoColor = Color3.FromHexString(hex);
     mat.metallic = metallic;
     mat.roughness = roughness;
+    mat.environmentIntensity = 0.72;
+    if (metallic > 0.35) {
+      mat.clearCoat.isEnabled = true;
+      mat.clearCoat.intensity = 0.16;
+      mat.clearCoat.roughness = Math.min(0.32, roughness);
+    }
     return this.trackMaterial(mat);
   }
 
@@ -455,6 +461,13 @@ export class MapBuildContext {
     }
     if (options.environmentIntensity !== undefined) {
       mat.environmentIntensity = options.environmentIntensity;
+    } else {
+      mat.environmentIntensity = 0.72;
+    }
+    if (options.clearCoat && options.clearCoat > 0) {
+      mat.clearCoat.isEnabled = true;
+      mat.clearCoat.intensity = options.clearCoat;
+      mat.clearCoat.roughness = 0.16;
     }
     return this.trackMaterial(mat);
   }
@@ -466,6 +479,10 @@ export class MapBuildContext {
     mat.emissiveColor = col.scale(intensity);
     mat.metallic = 0.1;
     mat.roughness = 0.25;
+    mat.environmentIntensity = 0.9;
+    mat.clearCoat.isEnabled = true;
+    mat.clearCoat.intensity = 0.22;
+    mat.clearCoat.roughness = 0.08;
     return this.trackMaterial(mat);
   }
 
