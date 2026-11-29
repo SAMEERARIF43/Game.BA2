@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MeshBuilder, NullEngine, Scene, Vector3 } from '@babylonjs/core';
+import { Mesh, MeshBuilder, NullEngine, Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
 import { AudioEngine } from '../src/game/AudioEngine.ts';
 import { PlayerController } from '../src/game/PlayerController.ts';
 import { WeaponSystem } from '../src/game/WeaponSystem.ts';
@@ -17,6 +17,7 @@ import { GUN_IDS, KNIFE_CHARMS, WEAPONS } from '../src/game/types.ts';
 import { INITIAL_HUD } from '../src/match/matchMachine.ts';
 import { MatchRoom } from '../server/rooms/MatchRoom.ts';
 import { PlayerSchema } from '../server/schema/MatchState.ts';
+import { MapBuildContext } from '../src/maps/mapHelpers.ts';
 import { WeaponPreview } from '../src/ui/WeaponPreview.tsx';
 import { DeathScreen } from '../src/ui/DeathScreen.tsx';
 
@@ -124,6 +125,7 @@ function withDomStub<T>(fn: (stub: { canvas: HTMLCanvasElement }) => T): T {
         for (const cb of cbs) cb({});
       }
     },
+    createElement: () => fakeCanvas,
     hidden: false,
   };
 
@@ -212,6 +214,50 @@ test('Batch 20: Repeated damage impulses decay camera.rotation.z cleanly back to
       player.dispose();
       audio.dispose();
       floor.dispose();
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+});
+
+test('Map trim and contact occlusion remain outside gameplay collision and picking', () => {
+  withDomStub(() => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const ctx = new MapBuildContext(scene, null);
+    const wallMat = ctx.trackMaterial(new StandardMaterial('map_trim_test_wall', scene));
+
+    try {
+      const wall = ctx.createBox(
+        'map_trim_test_wall_mesh',
+        new Vector3(0, 2, 0),
+        new Vector3(12, 4, 1),
+        wallMat
+      );
+      ctx.addArchitecturalWallTrim(
+        'map_trim_test',
+        new Vector3(0, 2, 0),
+        new Vector3(12, 4, 1),
+        wallMat
+      );
+
+      const decorative = ctx.resources.nodes.filter((node): node is Mesh =>
+        node instanceof Mesh && node.name !== wall.name
+      );
+      assert.ok(decorative.some((mesh) => mesh.name.includes('_contactOcclusion')));
+      assert.ok(decorative.some((mesh) => mesh.name.includes('_cornice')));
+      assert.ok(decorative.every((mesh) => !mesh.checkCollisions && !mesh.isPickable));
+      assert.strictEqual(wall.checkCollisions, true);
+      assert.strictEqual(wall.isPickable, true);
+
+      ctx.finalizeStaticGeometry();
+      assert.strictEqual(wall.checkCollisions, true);
+      assert.strictEqual(wall.isPickable, true);
+    } finally {
+      for (const node of ctx.resources.nodes) node.dispose();
+      for (const material of ctx.resources.materials) material.dispose();
+      for (const texture of ctx.resources.textures) texture.dispose();
+      for (const light of ctx.resources.lights) light.dispose();
       scene.dispose();
       engine.dispose();
     }

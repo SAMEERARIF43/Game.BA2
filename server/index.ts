@@ -166,7 +166,7 @@ export async function startServer(): Promise<void> {
   gameServer.define('match', MatchRoom);
 
   await gameServer.listen(PORT, '0.0.0.0');
-  console.log(`[Strike Force] Colyseus & Web Server listening on http://0.0.0.0:${PORT}`);
+  console.log(`[Strike Force] Colyseus & Web Server listening on http://localhost:${PORT}`);
 }
 
 startServer().catch((err) => {

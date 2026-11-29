@@ -4,7 +4,6 @@ import {
   DefaultRenderingPipeline,
   DirectionalLight,
   Engine,
-  GlowLayer,
   HemisphericLight,
   ImageProcessingConfiguration,
   Matrix,
@@ -177,9 +176,9 @@ export class EngineManager {
   private scene: Scene;
   private sunLight!: DirectionalLight;
   private hemiLight!: HemisphericLight;
+  private rimLight!: DirectionalLight;
   private shadowGenerator: ShadowGenerator | null = null;
   private renderPipeline: DefaultRenderingPipeline | null = null;
-  private glowLayer: GlowLayer | null = null;
 
   private audio: AudioEngine;
   private mapManager: MapManager;
@@ -314,6 +313,7 @@ export class EngineManager {
       this.scene,
       this.sunLight,
       this.hemiLight,
+      this.rimLight,
       this.shadowGenerator
     );
 
@@ -535,6 +535,7 @@ export class EngineManager {
       if (this.disposed) return;
       const dt = Math.min(this.engine.getDeltaTime() / 1000, 0.05);
       this.elapsedTime += dt;
+      this.mapManager.updateSky(dt);
 
       if (this.sessionMode === 'multiplayer') {
         this.tickMultiplayerFrame(dt);
@@ -1562,44 +1563,14 @@ export class EngineManager {
     this.renderPipeline.imageProcessing.contrast = contrast;
   }
 
-  private ensureGlowLayer(kernelSize: number, intensity: number): void {
-    if (!this.glowLayer) {
-      const glow = new GlowLayer('tacticalGlow', this.scene, {
-        mainTextureFixedSize: 512,
-        blurKernelSize: kernelSize,
-      });
-      glow.intensity = intensity;
-      glow.customEmissiveColorSelector = (mesh, _subMesh, _mat, result) => {
-        if (mesh.name === 'skyDome' || mesh.name.startsWith('rem_np_')) {
-          result.set(0, 0, 0, 0);
-          return;
-        }
-        const mat = mesh.material as { emissiveColor?: Color3 } | undefined;
-        if (mat && mat.emissiveColor) {
-          const e = mat.emissiveColor;
-          result.set(e.r, e.g, e.b, 1);
-          return;
-        }
-        result.set(0, 0, 0, 0);
-      };
-      this.glowLayer = glow;
-    } else {
-      this.glowLayer.blurKernelSize = kernelSize;
-      this.glowLayer.intensity = intensity;
-    }
-  }
-
   private applyGraphicsQuality(quality: GraphicsQuality): void {
     const dprScale = 1 / Math.min(window.devicePixelRatio || 1, 2);
+    this.mapManager.setCloudDriftEnabled(quality !== 'LOW');
     if (quality === 'LOW') {
       this.engine.setHardwareScalingLevel(1.5);
       this.scene.shadowsEnabled = false;
       this.sunLight.shadowEnabled = false;
       this.player.camera.maxZ = 180;
-      if (this.glowLayer) {
-        this.glowLayer.dispose();
-        this.glowLayer = null;
-      }
       if (this.renderPipeline) {
         this.renderPipeline.samples = 1;
         this.renderPipeline.fxaaEnabled = false;
@@ -1613,7 +1584,6 @@ export class EngineManager {
       this.scene.shadowsEnabled = true;
       this.sunLight.shadowEnabled = true;
       this.player.camera.maxZ = 250;
-      this.ensureGlowLayer(24, 0.58);
       if (this.shadowGenerator) {
         this.shadowGenerator.usePercentageCloserFiltering = true;
         this.shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_LOW;
@@ -1624,8 +1594,8 @@ export class EngineManager {
         this.renderPipeline.samples = 1;
         this.renderPipeline.fxaaEnabled = true;
         this.renderPipeline.bloomEnabled = true;
-        this.renderPipeline.bloomThreshold = 0.78;
-        this.renderPipeline.bloomWeight = 0.24;
+        this.renderPipeline.bloomThreshold = 0.84;
+        this.renderPipeline.bloomWeight = 0.32;
         this.renderPipeline.bloomKernel = 48;
         this.renderPipeline.bloomScale = 0.5;
         this.renderPipeline.sharpenEnabled = false;
@@ -1639,7 +1609,6 @@ export class EngineManager {
       this.scene.shadowsEnabled = true;
       this.sunLight.shadowEnabled = true;
       this.player.camera.maxZ = 300;
-      this.ensureGlowLayer(38, 0.8);
       if (this.shadowGenerator) {
         this.shadowGenerator.usePercentageCloserFiltering = true;
         this.shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
@@ -1650,8 +1619,8 @@ export class EngineManager {
         this.renderPipeline.samples = 2;
         this.renderPipeline.fxaaEnabled = true;
         this.renderPipeline.bloomEnabled = true;
-        this.renderPipeline.bloomThreshold = 0.74;
-        this.renderPipeline.bloomWeight = 0.3;
+        this.renderPipeline.bloomThreshold = 0.84;
+        this.renderPipeline.bloomWeight = 0.38;
         this.renderPipeline.bloomKernel = 64;
         this.renderPipeline.bloomScale = 0.5;
         this.renderPipeline.sharpenEnabled = true;
@@ -2091,6 +2060,11 @@ export class EngineManager {
     this.sunLight.diffuse = new Color3(1.0, 0.94, 0.85);
     this.sunLight.shadowMinZ = 2;
     this.sunLight.shadowMaxZ = 120;
+    this.sunLight.autoUpdateExtends = false;
+    this.sunLight.orthoLeft = -40;
+    this.sunLight.orthoRight = 40;
+    this.sunLight.orthoTop = 40;
+    this.sunLight.orthoBottom = -40;
 
     this.shadowGenerator = new ShadowGenerator(2048, this.sunLight);
     this.shadowGenerator.usePercentageCloserFiltering = true;
@@ -2098,9 +2072,9 @@ export class EngineManager {
     this.shadowGenerator.bias = 0.0006;
     this.shadowGenerator.normalBias = 0.015;
 
-    const rim = new DirectionalLight('rimLight', new Vector3(0.5, -0.4, 0.6), this.scene);
-    rim.intensity = 0.34;
-    rim.diffuse = new Color3(0.58, 0.76, 0.98);
+    this.rimLight = new DirectionalLight('rimLight', new Vector3(0.5, -0.4, 0.6), this.scene);
+    this.rimLight.intensity = 0.34;
+    this.rimLight.diffuse = new Color3(0.58, 0.76, 0.98);
   }
 
   private clearBombVisuals(): void {
@@ -2895,8 +2869,6 @@ export class EngineManager {
     this.player.dispose();
     this.mapManager.dispose();
     this.audio.dispose();
-    this.glowLayer?.dispose();
-    this.glowLayer = null;
     this.renderPipeline?.dispose();
     this.renderPipeline = null;
     this.shadowGenerator?.dispose();

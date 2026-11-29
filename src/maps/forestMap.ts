@@ -303,6 +303,18 @@ function buildWoodenCabin(
   });
   ctx.createBox(`${prefix}_wall_w`, new Vector3(origin.x - w / 2 + 0.15, h / 2, origin.z), new Vector3(0.3, h, d), woodMat);
   ctx.createBox(`${prefix}_wall_e`, new Vector3(origin.x + w / 2 - 0.15, h / 2, origin.z), new Vector3(0.3, h, d), woodMat);
+  ctx.addArchitecturalWallTrim(
+    `${prefix}_wall_w_detail`,
+    new Vector3(origin.x - w / 2 + 0.15, h / 2, origin.z),
+    new Vector3(0.3, h, d),
+    woodMat
+  );
+  ctx.addArchitecturalWallTrim(
+    `${prefix}_wall_e_detail`,
+    new Vector3(origin.x + w / 2 - 0.15, h / 2, origin.z),
+    new Vector3(0.3, h, d),
+    woodMat
+  );
 
   ctx.createBox(`${prefix}_n_l`, new Vector3(origin.x - 1.7, h / 2, origin.z + d / 2 - 0.15), new Vector3(2.0, h, 0.3), woodMat);
   ctx.createBox(`${prefix}_n_r`, new Vector3(origin.x + 1.7, h / 2, origin.z + d / 2 - 0.15), new Vector3(2.0, h, 0.3), woodMat);

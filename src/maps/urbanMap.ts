@@ -272,6 +272,20 @@ function buildEnterableBuilding(
   ctx.createBox(`${prefix}_n_r`, new Vector3(origin.x + 2.0, h / 2, origin.z + d / 2 - 0.18), new Vector3(2.2, h, 0.35), wallMat);
   ctx.createBox(`${prefix}_s_l`, new Vector3(origin.x - 2.0, h / 2, origin.z - d / 2 + 0.18), new Vector3(2.2, h, 0.35), wallMat);
   ctx.createBox(`${prefix}_s_r`, new Vector3(origin.x + 2.0, h / 2, origin.z - d / 2 + 0.18), new Vector3(2.2, h, 0.35), wallMat);
+  for (const [side, z] of [['north', 2.8], ['south', -2.8]] as const) {
+    ctx.addArchitecturalWallTrim(
+      `${prefix}_${side}_facade`,
+      new Vector3(origin.x - w / 2 + 0.18, h / 2, origin.z + z),
+      new Vector3(0.35, h, 3.4),
+      wallMat
+    );
+    ctx.addArchitecturalWallTrim(
+      `${prefix}_${side}_facade_e`,
+      new Vector3(origin.x + w / 2 - 0.18, h / 2, origin.z + z),
+      new Vector3(0.35, h, 3.4),
+      wallMat
+    );
+  }
 
   // Decorative cornice trim & doorway sconces (non-colliding, non-pickable)
   const streetDir = origin.x < 0 ? 1 : -1;

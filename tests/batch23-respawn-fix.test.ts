@@ -8,14 +8,52 @@ import { BotManager } from '../src/bots/BotManager.ts';
 import { MatchManager } from '../src/match/MatchManager.ts';
 
 test('Batch 23: Respawn viewmodel re-activation, damage indicator clearing, and camera roll reset', () => {
+  const global = globalThis as Record<string, unknown>;
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  const noop = () => {};
+  const context = {
+    clearRect: noop,
+    fillRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    stroke: noop,
+    fill: noop,
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+  };
+  const canvas = {
+    addEventListener: noop,
+    removeEventListener: noop,
+    requestPointerLock: noop,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    getContext: () => context,
+  } as unknown as HTMLCanvasElement;
+  global.window = { addEventListener: noop, removeEventListener: noop, devicePixelRatio: 1 };
+  global.document = {
+    addEventListener: noop,
+    removeEventListener: noop,
+    createElement: () => canvas,
+    pointerLockElement: null,
+    exitPointerLock: noop,
+    hidden: false,
+  };
+
   const engine = new NullEngine();
   const scene = new Scene(engine);
   const camera = new UniversalCamera('cam', Vector3.Zero(), scene);
   const audio = new AudioEngine();
   const matchManager = new MatchManager();
-  matchManager.initMatch({ mapId: 'urban', mode: 'tdm', roomName: 'Test Room', killLimit: 30, timeLimit: 300, botCount: 2 });
+  matchManager.configureMatch('urban', 'Urban Strike', 30, 2, {
+    mode: 'tdm',
+    timeLimitSec: 300,
+  });
 
-  const player = new PlayerController(scene, document.createElement('canvas'), audio, {
+  const player = new PlayerController(scene, canvas, audio, {
     onFirePress: () => {},
     onFireRelease: () => {},
     onAdsChange: () => {},
@@ -32,15 +70,21 @@ test('Batch 23: Respawn viewmodel re-activation, damage indicator clearing, and 
 
   const weapons = new WeaponSystem(scene, camera, player, bots, audio, undefined, undefined, 'smg', 'tactical_tag');
 
-  // 1. Verify viewmodel visibility & queued gun on respawn
-  weapons.setQueuedGun('sniper');
-  weapons.applyQueuedGunOnRespawn();
-  assert.strictEqual(weapons.getEquippedGunId(), 'sniper');
+  try {
+    weapons.setQueuedGun('sniper');
+    weapons.applyQueuedGunOnRespawn();
+    assert.strictEqual(weapons.getEquippedGunId(), 'sniper');
 
-  // 2. Verify camera roll and flinch reset on spawnAt
-  player.spawnAt(new Vector3(0, 1, 0), 0);
-  assert.strictEqual(camera.rotation.z, 0);
-
-  scene.dispose();
-  engine.dispose();
+    player.spawnAt(new Vector3(0, 1, 0), 0);
+    assert.strictEqual(camera.rotation.z, 0);
+  } finally {
+    weapons.dispose();
+    bots.dispose();
+    player.dispose();
+    audio.dispose();
+    scene.dispose();
+    engine.dispose();
+    global.window = previousWindow;
+    global.document = previousDocument;
+  }
 });

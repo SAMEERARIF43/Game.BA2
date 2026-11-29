@@ -32,6 +32,7 @@ import {
 } from './loadoutRules';
 import { PlayerController } from './PlayerController';
 import { applyProceduralSurfaceToMaterial, SurfacePresetId } from './proceduralTextures';
+import { createVfxTextures, VfxTextures } from './vfxTextures';
 import {
   GUN_IDS,
   GraphicsQuality,
@@ -85,7 +86,12 @@ interface PooledDustSlot {
 interface PooledDecalSlot {
   mesh: Mesh;
   active: boolean;
+  life: number;
+  maxLife: number;
 }
+
+const DECAL_LIFETIME_SEC = 18;
+const DECAL_FADE_DURATION_SEC = 3;
 
 interface WeaponModelRig {
   root: TransformNode;
@@ -210,6 +216,7 @@ export class WeaponSystem {
   private knifeTrailMeshes: Mesh[] = [];
 
   private decalMaterial: StandardMaterial;
+  private vfxTextures: VfxTextures;
   private tracerMaterial: StandardMaterial;
   private tracerSuppMaterial: StandardMaterial;
   private brassMaterial: PBRMaterial;
@@ -279,6 +286,13 @@ export class WeaponSystem {
     this.weaponPivot.parent = this.camera;
 
     this.vfxPoolRoot = new TransformNode('weaponVfxPoolRoot', this.scene);
+    this.vfxTextures = createVfxTextures(this.scene);
+    this.texturesToDispose.push(
+      this.vfxTextures.bulletDecal,
+      this.vfxTextures.smokePuff,
+      this.vfxTextures.spark,
+      this.vfxTextures.muzzleFlash
+    );
 
     this.muzzleFlashRoot = this.createMuzzleFlash();
     this.muzzleLight = new PointLight('muzzleLight', Vector3.Zero(), this.scene);
@@ -310,6 +324,9 @@ export class WeaponSystem {
     this.decalMaterial.specularColor = Color3.Black();
     this.decalMaterial.alpha = 0.88;
     this.decalMaterial.zOffset = -2;
+    this.decalMaterial.diffuseTexture = this.vfxTextures.bulletDecal;
+    this.decalMaterial.useAlphaFromDiffuseTexture = true;
+    this.decalMaterial.backFaceCulling = false;
 
     this.tracerMaterial = new StandardMaterial('tracerGlowMat', this.scene);
     this.tracerMaterial.disableLighting = true;
@@ -347,6 +364,7 @@ export class WeaponSystem {
     this.impactMatTarget.alpha = 0.94;
     this.impactMatTarget.alphaMode = Constants.ALPHA_ADD;
     this.impactMatTarget.disableDepthWrite = true;
+    this.bindSparkTexture(this.impactMatTarget);
 
     this.impactMatHeadshot = new StandardMaterial('impactMatHeadshot', this.scene);
     this.impactMatHeadshot.disableLighting = true;
@@ -355,6 +373,7 @@ export class WeaponSystem {
     this.impactMatHeadshot.alpha = 0.96;
     this.impactMatHeadshot.alphaMode = Constants.ALPHA_ADD;
     this.impactMatHeadshot.disableDepthWrite = true;
+    this.bindSparkTexture(this.impactMatHeadshot);
 
     this.impactMatSparkA = new StandardMaterial('impactMatSparkA', this.scene);
     this.impactMatSparkA.disableLighting = true;
@@ -363,6 +382,7 @@ export class WeaponSystem {
     this.impactMatSparkA.alpha = 0.95;
     this.impactMatSparkA.alphaMode = Constants.ALPHA_ADD;
     this.impactMatSparkA.disableDepthWrite = true;
+    this.bindSparkTexture(this.impactMatSparkA);
 
     this.impactMatSparkB = new StandardMaterial('impactMatSparkB', this.scene);
     this.impactMatSparkB.disableLighting = true;
@@ -371,6 +391,7 @@ export class WeaponSystem {
     this.impactMatSparkB.alpha = 0.95;
     this.impactMatSparkB.alphaMode = Constants.ALPHA_ADD;
     this.impactMatSparkB.disableDepthWrite = true;
+    this.bindSparkTexture(this.impactMatSparkB);
 
     this.impactMatKnifeClang = new StandardMaterial('impactMatKnifeClang', this.scene);
     this.impactMatKnifeClang.disableLighting = true;
@@ -379,12 +400,14 @@ export class WeaponSystem {
     this.impactMatKnifeClang.alpha = 0.95;
     this.impactMatKnifeClang.alphaMode = Constants.ALPHA_ADD;
     this.impactMatKnifeClang.disableDepthWrite = true;
+    this.bindSparkTexture(this.impactMatKnifeClang);
 
     this.dustMaterial = new StandardMaterial('impactDustMat', this.scene);
-    this.dustMaterial.disableLighting = true;
-    this.dustMaterial.diffuseColor = Color3.Black();
-    this.dustMaterial.emissiveColor = new Color3(0.42, 0.39, 0.34);
-    this.dustMaterial.alpha = 0.38;
+    this.dustMaterial.diffuseColor = new Color3(0.68, 0.64, 0.56);
+    this.dustMaterial.specularColor = Color3.Black();
+    this.dustMaterial.diffuseTexture = this.vfxTextures.smokePuff;
+    this.dustMaterial.useAlphaFromDiffuseTexture = true;
+    this.dustMaterial.alpha = 0.82;
     this.dustMaterial.disableDepthWrite = true;
 
     this.knifeTrailMaterial = new StandardMaterial('knifeTrailMat', this.scene);
@@ -515,6 +538,8 @@ export class WeaponSystem {
   public clearDecals(): void {
     for (const slot of this.decalPool) {
       slot.active = false;
+      slot.life = 0;
+      slot.mesh.visibility = 0;
       slot.mesh.setEnabled(false);
     }
     this.decalCursor = 0;
@@ -746,6 +771,7 @@ export class WeaponSystem {
       this.muzzleLight.parent = activeRig.muzzlePoint;
       this.muzzleLight.position.setAll(0);
     }
+    this.bindViewModelLights();
   }
 
   public onFirePress(): void {
@@ -1593,6 +1619,7 @@ export class WeaponSystem {
         slot.life = slot.maxLife;
         slot.active = true;
         slot.mesh.scaling.setAll(slot.baseScale);
+        slot.mesh.rotation.z = Math.random() * Math.PI * 2;
         slot.mesh.visibility = 1.0;
         slot.mesh.setEnabled(true);
       }
@@ -1618,6 +1645,7 @@ export class WeaponSystem {
         puff.maxLife = 0.28;
         puff.active = true;
         puff.mesh.scaling.setAll(0.65);
+        puff.mesh.rotation.z = Math.random() * Math.PI * 2;
         puff.mesh.visibility = 0.85;
         puff.mesh.setEnabled(true);
       }
@@ -1633,11 +1661,14 @@ export class WeaponSystem {
     this.decalCursor = (this.decalCursor + 1) % decalCap;
 
     slot.active = true;
+    slot.life = DECAL_LIFETIME_SEC;
+    slot.maxLife = DECAL_LIFETIME_SEC;
     slot.mesh.position.copyFrom(point).addInPlace(normal.scale(0.014));
     slot.mesh.lookAt(point.add(normal.scale(2)));
     slot.mesh.rotation.z = Math.random() * Math.PI * 2;
     const s = 0.85 + Math.random() * 0.35;
     slot.mesh.scaling.set(s, s, 1);
+    slot.mesh.visibility = 1;
     slot.mesh.setEnabled(true);
   }
 
@@ -1707,6 +1738,20 @@ export class WeaponSystem {
         const progress = 1 - puff.life / puff.maxLife;
         puff.mesh.scaling.setAll(0.65 + progress * 1.45);
         puff.mesh.visibility = Math.max(0, (1 - progress) * 0.85);
+      }
+    }
+
+    for (let i = 0; i < this.decalPool.length; i++) {
+      const decal = this.decalPool[i];
+      if (!decal.active) continue;
+      decal.life -= dt;
+      if (decal.life <= 0) {
+        decal.active = false;
+        decal.life = 0;
+        decal.mesh.visibility = 0;
+        decal.mesh.setEnabled(false);
+      } else if (decal.life < DECAL_FADE_DURATION_SEC) {
+        decal.mesh.visibility = decal.life / DECAL_FADE_DURATION_SEC;
       }
     }
   }
@@ -1964,13 +2009,14 @@ export class WeaponSystem {
     }
 
     for (let i = 0; i < IMPACT_POOL_CAPACITY; i++) {
-      const mesh = MeshBuilder.CreateBox(
+      const mesh = MeshBuilder.CreatePlane(
         `impactSparkPool_${i}`,
-        { size: 0.048 },
+        { size: 0.08, sideOrientation: Mesh.DOUBLESIDE },
         this.scene
       );
       mesh.parent = this.vfxPoolRoot;
       mesh.material = this.impactMatSparkA;
+      mesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
       mesh.isPickable = false;
       mesh.checkCollisions = false;
       mesh.setEnabled(false);
@@ -1986,13 +2032,14 @@ export class WeaponSystem {
     }
 
     for (let i = 0; i < DUST_POOL_CAPACITY; i++) {
-      const mesh = MeshBuilder.CreatePolyhedron(
+      const mesh = MeshBuilder.CreatePlane(
         `impactDustPool_${i}`,
-        { type: 1, size: 0.082 },
+        { size: 0.164, sideOrientation: Mesh.DOUBLESIDE },
         this.scene
       );
       mesh.parent = this.vfxPoolRoot;
       mesh.material = this.dustMaterial;
+      mesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
       mesh.isPickable = false;
       mesh.checkCollisions = false;
       mesh.setEnabled(false);
@@ -2006,19 +2053,22 @@ export class WeaponSystem {
     }
 
     for (let i = 0; i < DECAL_POOL_CAPACITY; i++) {
-      const mesh = MeshBuilder.CreateDisc(
+      const mesh = MeshBuilder.CreatePlane(
         `bulletDecalPool_${i}`,
-        { radius: 0.044, tessellation: 8, sideOrientation: Mesh.DOUBLESIDE },
+        { size: 0.088, sideOrientation: Mesh.DOUBLESIDE },
         this.scene
       );
       mesh.parent = this.vfxPoolRoot;
       mesh.material = this.decalMaterial;
+      mesh.visibility = 1;
       mesh.isPickable = false;
       mesh.checkCollisions = false;
       mesh.setEnabled(false);
       this.decalPool.push({
         mesh,
         active: false,
+        life: 0,
+        maxLife: DECAL_LIFETIME_SEC,
       });
     }
 
@@ -2045,6 +2095,9 @@ export class WeaponSystem {
     mat.disableLighting = true;
     mat.diffuseColor = Color3.Black();
     mat.emissiveColor = new Color3(1.85, 1.2, 0.45);
+    mat.diffuseTexture = this.vfxTextures.muzzleFlash;
+    mat.emissiveTexture = this.vfxTextures.muzzleFlash;
+    mat.useAlphaFromDiffuseTexture = true;
     mat.alpha = 0.95;
     mat.alphaMode = Constants.ALPHA_ADD;
     mat.backFaceCulling = false;
@@ -2052,65 +2105,40 @@ export class WeaponSystem {
     this.muzzleFlashMat = mat;
     this.materialsToDispose.push(mat);
 
-    const bladeAngles = [0, Math.PI / 3, (2 * Math.PI) / 3];
-    for (let i = 0; i < bladeAngles.length; i++) {
-      const blade = MeshBuilder.CreatePlane(
-        `muzzleStarBlade_${i}`,
-        { width: 0.175, height: 0.042 },
+    const planes = [
+      { name: 'muzzleFlashFront', rotation: Vector3.Zero(), z: 0.025, scale: 1 },
+      { name: 'muzzleFlashFrontCross', rotation: new Vector3(0, 0, Math.PI / 4), z: 0.03, scale: 0.82 },
+      { name: 'muzzleFlashSide', rotation: new Vector3(0, Math.PI / 2, 0), z: 0.05, scale: 0.9 },
+      { name: 'muzzleFlashSideCross', rotation: new Vector3(Math.PI / 2, Math.PI / 2, 0), z: 0.055, scale: 0.74 },
+      { name: 'muzzleFlashFlame', rotation: new Vector3(0, Math.PI / 2, 0), z: 0.08, scale: 0.62 },
+      { name: 'muzzleFlashFlameCross', rotation: new Vector3(Math.PI / 2, 0, 0), z: 0.085, scale: 0.55 },
+    ];
+    for (const planeDef of planes) {
+      const plane = MeshBuilder.CreatePlane(
+        planeDef.name,
+        { width: 0.175 * planeDef.scale, height: 0.175 * planeDef.scale },
         this.scene
       );
-      blade.parent = root;
-      blade.rotation.z = bladeAngles[i];
-      blade.position.z = 0.025;
-      blade.material = mat;
-      blade.isPickable = false;
-      blade.checkCollisions = false;
-      blade.renderingGroupId = 1;
-      this.muzzleFlashMeshes.push(blade);
+      plane.parent = root;
+      plane.rotation.copyFrom(planeDef.rotation);
+      plane.position.z = planeDef.z;
+      plane.material = mat;
+      plane.isPickable = false;
+      plane.checkCollisions = false;
+      plane.renderingGroupId = 1;
+      this.muzzleFlashMeshes.push(plane);
     }
-
-    for (let i = 0; i < 2; i++) {
-      const axial = MeshBuilder.CreatePlane(
-        `muzzleAxialBlade_${i}`,
-        { width: 0.15, height: 0.04 },
-        this.scene
-      );
-      axial.parent = root;
-      axial.rotation.y = Math.PI / 2;
-      axial.rotation.x = i === 0 ? 0 : Math.PI / 2;
-      axial.position.z = 0.075;
-      axial.material = mat;
-      axial.isPickable = false;
-      axial.checkCollisions = false;
-      axial.renderingGroupId = 1;
-      this.muzzleFlashMeshes.push(axial);
-    }
-
-    const cone = MeshBuilder.CreateCylinder(
-      'muzzleFlashCone',
-      { height: 0.17, diameterTop: 0.004, diameterBottom: 0.056, tessellation: 8 },
-      this.scene
-    );
-    cone.parent = root;
-    cone.rotation.x = Math.PI / 2;
-    cone.position.z = 0.088;
-    cone.material = mat;
-    cone.isPickable = false;
-    cone.checkCollisions = false;
-    cone.renderingGroupId = 1;
-    this.muzzleFlashMeshes.push(cone);
-
-    const core = MeshBuilder.CreatePolyhedron('muzzleFlashCore', { type: 1, size: 0.03 }, this.scene);
-    core.parent = root;
-    core.position.z = 0.018;
-    core.material = mat;
-    core.isPickable = false;
-    core.checkCollisions = false;
-    core.renderingGroupId = 1;
-    this.muzzleFlashMeshes.push(core);
 
     root.setEnabled(false);
     return root;
+  }
+
+  private bindSparkTexture(material: StandardMaterial): void {
+    material.diffuseColor = Color3.Black();
+    material.diffuseTexture = this.vfxTextures.spark;
+    material.emissiveTexture = this.vfxTextures.spark;
+    material.useAlphaFromDiffuseTexture = true;
+    material.backFaceCulling = false;
   }
 
   private bindViewModelLights(): void {
@@ -2162,14 +2190,16 @@ export class WeaponSystem {
     const gunmetal = this.createWeaponFinish('anodizedRecvMat', 'anodizedMetal', {
       baseHex: '#1f242c',
       accentHex: '#12151b',
-      metallicOverride: 0.84,
-      roughnessScale: 0.92,
+      metallicOverride: 0.86,
+      roughnessScale: 0.72,
       bumpLevel: 0.45,
       environmentIntensity: 1.25,
     });
     const polymer = this.createWeaponFinish('polymerMat', 'knurledPolymer', {
       baseHex: '#181c22',
       accentHex: '#0e1014',
+      metallicOverride: 0.05,
+      roughnessScale: 0.9,
       bumpLevel: 0.72,
       environmentIntensity: 0.96,
     });
@@ -2191,6 +2221,8 @@ export class WeaponSystem {
     const walnut = this.createWeaponFinish('walnutMat', 'walnutWood', {
       baseHex: '#6c3c1f',
       accentHex: '#381b0b',
+      metallicOverride: 0.03,
+      roughnessScale: 1.0,
       bumpLevel: 0.68,
       clearCoat: 0.25,
       environmentIntensity: 1.02,
@@ -2198,8 +2230,8 @@ export class WeaponSystem {
     const steelSilver = this.createWeaponFinish('brushedGunmetalMat', 'brushedMetal', {
       baseHex: '#828d9c',
       accentHex: '#525b68',
-      metallicOverride: 0.96,
-      roughnessScale: 0.85,
+      metallicOverride: 0.88,
+      roughnessScale: 0.9,
       bumpLevel: 0.48,
       environmentIntensity: 1.48,
     });

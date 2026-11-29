@@ -67,6 +67,8 @@ function fbmTileable(u: number, v: number, baseFreq: number): number {
 export class MapBuildContext {
   public readonly scene: Scene;
   public readonly shadowGenerator: ShadowGenerator | null;
+  public staticGeometryStats = { beforeMeshCount: 0, afterMeshCount: 0, mergedGroupCount: 0 };
+  private contactOcclusionMaterial: StandardMaterial | null = null;
   public readonly resources: BuiltMapResources = {
     nodes: [],
     materials: [],
@@ -77,6 +79,82 @@ export class MapBuildContext {
   constructor(scene: Scene, shadowGenerator: ShadowGenerator | null) {
     this.scene = scene;
     this.shadowGenerator = shadowGenerator;
+  }
+
+  public finalizeStaticGeometry(): void {
+    const before = this.resources.nodes.filter((node): node is Mesh => node instanceof Mesh).length;
+    this.staticGeometryStats.beforeMeshCount = before;
+
+    const groups = new Map<string, Mesh[]>();
+    const shadowMap = this.shadowGenerator?.getShadowMap();
+
+    for (const node of this.resources.nodes) {
+      if (!(node instanceof Mesh)) continue;
+      if (node.name === 'skyDome' || node.infiniteDistance) continue;
+      if (node.checkCollisions || node.isPickable) continue;
+      if (node.renderingGroupId !== 0) continue;
+      if (!node.material) continue;
+
+      const receiveShadows = node.receiveShadows ? 1 : 0;
+      const castShadows = shadowMap?.renderList?.includes(node) ? 1 : 0;
+      const key = `${node.material.uniqueId}:${receiveShadows}:${castShadows}`;
+      const group = groups.get(key);
+      if (group) {
+        group.push(node);
+      } else {
+        groups.set(key, [node]);
+      }
+    }
+
+    const mergedSources = new Set<Mesh>();
+    let mergedGroupCount = 0;
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+
+      const receiveShadows = group[0].receiveShadows;
+      const castShadows = shadowMap?.renderList?.includes(group[0]) ?? false;
+      const merged = Mesh.MergeMeshes(group, true, true, undefined, false, false);
+      if (!merged) continue;
+
+      merged.receiveShadows = receiveShadows;
+      merged.isPickable = false;
+      merged.checkCollisions = false;
+      this.trackNode(merged);
+      if (castShadows && this.shadowGenerator) {
+        this.shadowGenerator.addShadowCaster(merged);
+      }
+
+      for (const source of group) mergedSources.add(source);
+      mergedGroupCount++;
+    }
+
+    if (mergedSources.size > 0) {
+      this.resources.nodes = this.resources.nodes.filter((node) => !mergedSources.has(node as Mesh));
+      const renderList = shadowMap?.renderList;
+      if (renderList) {
+        for (const source of mergedSources) {
+          const sourceIndex = renderList.indexOf(source);
+          if (sourceIndex >= 0) renderList.splice(sourceIndex, 1);
+        }
+      }
+    }
+
+    for (const node of this.resources.nodes) {
+      if (node instanceof Mesh && node.name !== 'skyDome' && !node.infiniteDistance) {
+        node.freezeWorldMatrix();
+      }
+    }
+
+    for (const material of this.resources.materials) {
+      if (material.name !== 'skyDomeMat') {
+        material.freeze();
+      }
+    }
+
+    const after = this.resources.nodes.filter((node): node is Mesh => node instanceof Mesh).length;
+    this.staticGeometryStats.afterMeshCount = after;
+    this.staticGeometryStats.mergedGroupCount = mergedGroupCount;
   }
 
   public trackNode<T extends TransformNode>(node: T): T {
@@ -144,7 +222,103 @@ export class MapBuildContext {
     if ((options?.castShadow ?? true) && this.shadowGenerator) {
       this.shadowGenerator.addShadowCaster(mesh);
     }
-    return this.trackNode(mesh);
+    this.trackNode(mesh);
+
+    const baseY = pos.y - size.y * 0.5;
+    if (
+      (options?.collisions ?? true) &&
+      (options?.pickable ?? true) &&
+      Math.abs(baseY) <= 0.08 &&
+      size.y >= 0.35 &&
+      size.x >= 0.6 &&
+      size.z >= 0.6
+    ) {
+      this.addContactOcclusion(name, pos, size, options?.rot?.y ?? 0);
+    }
+
+    return mesh;
+  }
+
+  public addArchitecturalWallTrim(
+    name: string,
+    center: Vector3,
+    size: Vector3,
+    mat: Material
+  ): void {
+    const trimOptions = { collisions: false, castShadow: false, pickable: false };
+    const alongX = size.x >= size.z;
+    const capSize = new Vector3(size.x + 0.14, 0.16, size.z + 0.14);
+    this.createBox(
+      `${name}_cornice`,
+      new Vector3(center.x, center.y + size.y * 0.5 + 0.03, center.z),
+      capSize,
+      mat,
+      trimOptions
+    );
+    this.createBox(
+      `${name}_plinth`,
+      new Vector3(center.x, center.y - size.y * 0.5 + 0.12, center.z),
+      new Vector3(size.x + 0.08, 0.24, size.z + 0.08),
+      mat,
+      trimOptions
+    );
+
+    const length = alongX ? size.x : size.z;
+    const count = Math.floor((length - 1) / 8);
+    for (let i = 1; i <= count; i++) {
+      const offset = (i / (count + 1) - 0.5) * length;
+      const pilasterSize = alongX
+        ? new Vector3(0.24, size.y, size.z + 0.12)
+        : new Vector3(size.x + 0.12, size.y, 0.24);
+      this.createBox(
+        `${name}_pilaster_${i}`,
+        new Vector3(center.x + (alongX ? offset : 0), center.y, center.z + (alongX ? 0 : offset)),
+        pilasterSize,
+        mat,
+        trimOptions
+      );
+    }
+  }
+
+  private addContactOcclusion(name: string, pos: Vector3, size: Vector3, yaw: number): void {
+    if (!this.contactOcclusionMaterial) {
+      const texture = this.trackTexture(
+        new DynamicTexture('mapContactOcclusionTexture', { width: 128, height: 128 }, this.scene, true)
+      );
+      const context = texture.getContext() as unknown as CanvasRenderingContext2D;
+      if (typeof context.createRadialGradient === 'function') {
+        const gradient = context.createRadialGradient(64, 64, 6, 64, 64, 64);
+        gradient.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+        gradient.addColorStop(0.58, 'rgba(0, 0, 0, 0.2)');
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        context.fillStyle = gradient;
+      } else {
+        context.fillStyle = 'rgba(0, 0, 0, 0.22)';
+      }
+      context.fillRect(0, 0, 128, 128);
+      texture.update();
+      const material = this.trackMaterial(new StandardMaterial('mapContactOcclusionMaterial', this.scene));
+      material.disableLighting = true;
+      material.backFaceCulling = false;
+      material.diffuseTexture = texture;
+      material.useAlphaFromDiffuseTexture = true;
+      material.alpha = 0.62;
+      material.zOffset = -1;
+      this.contactOcclusionMaterial = material;
+    }
+
+    const patch = MeshBuilder.CreatePlane(
+      `${name}_contactOcclusion`,
+      { width: size.x + 0.28, height: size.z + 0.28 },
+      this.scene
+    );
+    patch.position.set(pos.x, Math.max(0.008, pos.y - size.y * 0.5 + 0.008), pos.z);
+    patch.rotation.set(-Math.PI * 0.5, yaw, 0);
+    patch.material = this.contactOcclusionMaterial;
+    patch.checkCollisions = false;
+    patch.isPickable = false;
+    patch.receiveShadows = false;
+    this.trackNode(patch);
   }
 
   public createRamp(
@@ -208,13 +382,22 @@ export class MapBuildContext {
       this.createBox(`wall_e_rib_${t}`, new Vector3(halfExtent + 0.06, height * 0.5, t), new Vector3(1.1, height, 0.16), mat, trimOpts);
       this.createBox(`wall_w_rib_${t}`, new Vector3(-halfExtent - 0.06, height * 0.5, t), new Vector3(1.1, height, 0.16), mat, trimOpts);
     }
+
+    this.addArchitecturalWallTrim('wall_n_detail', new Vector3(0, height * 0.5, halfExtent + 0.5), new Vector3(span, height, 1), mat);
+    this.addArchitecturalWallTrim('wall_s_detail', new Vector3(0, height * 0.5, -halfExtent - 0.5), new Vector3(span, height, 1), mat);
+    this.addArchitecturalWallTrim('wall_e_detail', new Vector3(halfExtent + 0.5, height * 0.5, 0), new Vector3(1, height, span - 2), mat);
+    this.addArchitecturalWallTrim('wall_w_detail', new Vector3(-halfExtent - 0.5, height * 0.5, 0), new Vector3(1, height, span - 2), mat);
   }
 
-  public createSkyDomeAndEnvironment(def: MapDefinition): void {
-    const zenith = Color3.FromHexString(def.skyZenithHex);
-    const horizon = Color3.FromHexString(def.skyHorizonHex);
-    const ground = Color3.FromHexString(def.ambientGroundHex);
-    const sunCol = Color3.FromHexString(def.sunColorHex);
+  public createSkyDomeAndEnvironment(def: MapDefinition): Mesh {
+    const zenithSrgb = Color3.FromHexString(def.skyZenithHex);
+    const horizonSrgb = Color3.FromHexString(def.skyHorizonHex);
+    const groundSrgb = Color3.FromHexString(def.ambientGroundHex);
+    const sunSrgb = Color3.FromHexString(def.sunColorHex);
+    const zenith = zenithSrgb.toLinearSpace();
+    const horizon = horizonSrgb.toLinearSpace();
+    const ground = groundSrgb.toLinearSpace();
+    const sunCol = sunSrgb.toLinearSpace();
     const sunTo = def.sunDirection.clone().scale(-1).normalize();
 
     // 1. High-resolution Procedural Sky Dome with atmospheric scattering, layered clouds & sun corona
@@ -225,23 +408,71 @@ export class MapBuildContext {
     const grad = sctx.createLinearGradient(0, 0, 0, 512);
     grad.addColorStop(0.0, def.skyZenithHex);
     grad.addColorStop(0.32, def.skyHex);
-    grad.addColorStop(0.46, def.skyHorizonHex);
-    grad.addColorStop(0.54, def.fogHex);
+    grad.addColorStop(0.45, def.skyHorizonHex);
+    grad.addColorStop(0.56, def.fogHex);
+    grad.addColorStop(0.7, def.fogHex);
     grad.addColorStop(1.0, def.ambientGroundHex);
     sctx.fillStyle = grad;
     sctx.fillRect(0, 0, 1024, 512);
 
-    // Layered atmospheric cirrus / cumulus wisps
-    for (let i = 0; i < 64; i++) {
-      const cx = hash2D(i * 3.1, 7.2) * 1024;
-      const cy = 36 + hash2D(i * 1.9, 13.7) * 168;
-      const rw = 48 + hash2D(i, 2.3) * 130;
-      const rh = 8 + hash2D(i, 9.1) * 20;
-      const alpha = 0.025 + hash2D(i, 5.4) * 0.045;
-      sctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
-      sctx.beginPath();
-      sctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2);
-      sctx.fill();
+    const sunAzimuth = Math.atan2(sunTo.x, sunTo.z);
+    const sunU = (((sunAzimuth / (Math.PI * 2)) % 1) + 1) % 1;
+    const sunY = Math.max(36, Math.min(230, 236 - sunTo.y * 170));
+    const sx = sunU * 1024;
+    const rCol = Math.round(sunSrgb.r * 255);
+    const gCol = Math.round(sunSrgb.g * 255);
+    const bCol = Math.round(sunSrgb.b * 255);
+    const sunGrad = sctx.createRadialGradient(sx, sunY, 2, sx, sunY, 156);
+    sunGrad.addColorStop(0, 'rgba(255, 253, 247, 0.92)');
+    sunGrad.addColorStop(0.1, `rgba(${rCol}, ${gCol}, ${bCol}, 0.48)`);
+    sunGrad.addColorStop(0.42, `rgba(${rCol}, ${gCol}, ${bCol}, 0.16)`);
+    sunGrad.addColorStop(1, 'rgba(255,255,255,0)');
+    sctx.fillStyle = sunGrad;
+    sctx.fillRect(0, 0, 1024, 512);
+    const sunDisc = sctx.createRadialGradient(sx, sunY, 0, sx, sunY, 13);
+    sunDisc.addColorStop(0, 'rgba(255,255,250,0.98)');
+    sunDisc.addColorStop(0.62, 'rgba(255,244,218,0.9)');
+    sunDisc.addColorStop(1, 'rgba(255,236,202,0)');
+    sctx.fillStyle = sunDisc;
+    sctx.fillRect(sx - 13, sunY - 13, 26, 26);
+
+    if (typeof sctx.createRadialGradient === 'function' && typeof sctx.ellipse === 'function') {
+      const cloudLayers = [
+        { columns: 7, rows: 4, frequency: 3, threshold: 0.48, alpha: 0.09, width: 1.65, height: 1.65 },
+        { columns: 14, rows: 7, frequency: 7, threshold: 0.5, alpha: 0.075, width: 1.35, height: 1.4 },
+        { columns: 28, rows: 12, frequency: 13, threshold: 0.52, alpha: 0.045, width: 1.2, height: 1.1 },
+      ];
+      for (let layer = 0; layer < cloudLayers.length; layer++) {
+        const cloudLayer = cloudLayers[layer];
+        for (let row = 0; row < cloudLayer.rows; row++) {
+          for (let column = 0; column < cloudLayer.columns; column++) {
+            const u = (column + 0.5) / cloudLayer.columns;
+            const v = (row + 0.5) / cloudLayer.rows;
+            const density = fbmTileable(u + layer * 0.13, v - layer * 0.17, cloudLayer.frequency);
+            const coverage = Math.max(0, Math.min(1, (density - cloudLayer.threshold) * 5));
+            if (coverage < 0.08) continue;
+
+            const cellW = 1024 / cloudLayer.columns;
+            const cellH = 176 / cloudLayer.rows;
+            const cx = (u + (hash2D(column, row + layer * 9) - 0.5) * 0.35 / cloudLayer.columns) * 1024;
+            const cy = 28 + v * 176 + (hash2D(row + 5, column + layer) - 0.5) * 20;
+            const radius = cellW * cloudLayer.width * 0.5;
+            const radiusY = cellH * cloudLayer.height * 0.5;
+            const sunDistance = Math.abs(cx - sx);
+            const wrappedSunDistance = Math.min(sunDistance, 1024 - sunDistance);
+            const highlight = Math.max(0, 1 - wrappedSunDistance / 260) * (1 - Math.abs(cy - sunY) / 190);
+            const cloudAlpha = coverage * cloudLayer.alpha;
+            const cloudGrad = sctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+            cloudGrad.addColorStop(0, `rgba(235, 241, 247, ${(cloudAlpha + highlight * 0.075).toFixed(3)})`);
+            cloudGrad.addColorStop(0.55, `rgba(208, 222, 235, ${(cloudAlpha * 0.56 + highlight * 0.04).toFixed(3)})`);
+            cloudGrad.addColorStop(1, 'rgba(210,220,232,0)');
+            sctx.fillStyle = cloudGrad;
+            sctx.beginPath();
+            sctx.ellipse(cx, cy, radius, radiusY, 0, 0, Math.PI * 2);
+            sctx.fill();
+          }
+        }
+      }
     }
 
     // Subtle distant horizon skyline / ridge silhouette haze
@@ -250,22 +481,6 @@ export class MapBuildContext {
       const h = 10 + hash2D(x * 0.17, 4.9) * 24;
       sctx.fillRect(x, 260 - h, 25, h);
     }
-
-    // Directional sun glow aligned with sun azimuth + outer Mie scattering halo
-    const sunAzimuth = Math.atan2(sunTo.x, sunTo.z);
-    const sunU = (((sunAzimuth / (Math.PI * 2)) % 1) + 1) % 1;
-    const sunY = Math.max(36, Math.min(230, 236 - sunTo.y * 170));
-    const sx = sunU * 1024;
-    const rCol = Math.round(sunCol.r * 255);
-    const gCol = Math.round(sunCol.g * 255);
-    const bCol = Math.round(sunCol.b * 255);
-    const sunGrad = sctx.createRadialGradient(sx, sunY, 3, sx, sunY, 150);
-    sunGrad.addColorStop(0, `rgba(255, 252, 245, 0.96)`);
-    sunGrad.addColorStop(0.12, `rgba(${rCol}, ${gCol}, ${bCol}, 0.72)`);
-    sunGrad.addColorStop(0.38, `rgba(${rCol}, ${gCol}, ${bCol}, 0.24)`);
-    sunGrad.addColorStop(1, 'rgba(255,255,255,0)');
-    sctx.fillStyle = sunGrad;
-    sctx.fillRect(0, 0, 1024, 512);
 
     skyTex.update();
 
@@ -289,7 +504,9 @@ export class MapBuildContext {
 
     // 2. High-detail 64x64 Procedural IBL Environment Cube Texture for crisp PBR metallic reflections
     const size = 64;
-    const faces: Uint8Array[] = [];
+    const caps = this.scene.getEngine().getCaps();
+    const useHdrFloat = Boolean(caps.textureFloat && caps.textureFloatLinearFiltering && caps.textureFloatRender);
+    const faces: Array<Float32Array | Uint8Array> = [];
     const faceDirs = [
       (u: number, v: number) => new Vector3(1, -v, -u), // +X
       (u: number, v: number) => new Vector3(-1, -v, u), // -X
@@ -301,7 +518,9 @@ export class MapBuildContext {
     const fillDir = new Vector3(-sunTo.x, 0.45, -sunTo.z).normalize();
 
     for (let f = 0; f < 6; f++) {
-      const buf = new Uint8Array(size * size * 4);
+      const buf = useHdrFloat
+        ? new Float32Array(size * size * 4)
+        : new Uint8Array(size * size * 4);
       const dirFn = faceDirs[f];
       for (let y = 0; y < size; y++) {
         const v = ((y + 0.5) / size) * 2 - 1;
@@ -320,9 +539,9 @@ export class MapBuildContext {
             b = horizon.b + (zenith.b - horizon.b) * t + horizonBoost * sunCol.b;
           } else {
             const t = Math.min(1, Math.pow(-d.y, 0.48));
-            r = horizon.r * 0.72 + (ground.r - horizon.r * 0.72) * t;
-            g = horizon.g * 0.72 + (ground.g - horizon.g * 0.72) * t;
-            b = horizon.b * 0.72 + (ground.b - horizon.b * 0.72) * t;
+            r = horizon.r * 0.62 + (ground.r - horizon.r * 0.62) * t;
+            g = horizon.g * 0.62 + (ground.g - horizon.g * 0.62) * t;
+            b = horizon.b * 0.62 + (ground.b - horizon.b * 0.62) * t;
           }
 
           // Sharp primary sun specular lobe + broad atmospheric scatter + cool counter-sky bounce
@@ -330,15 +549,34 @@ export class MapBuildContext {
           const sunLobe = Math.pow(sunDot, 22) * 1.45 + Math.pow(sunDot, 4) * 0.22;
           const fillDot = Math.max(0, Vector3.Dot(d, fillDir));
           const fillLobe = Math.pow(fillDot, 5) * 0.18;
-          r = Math.min(1, r + sunCol.r * sunLobe + zenith.r * fillLobe);
-          g = Math.min(1, g + sunCol.g * sunLobe + zenith.g * fillLobe);
-          b = Math.min(1, b + sunCol.b * sunLobe + zenith.b * fillLobe);
+          r = r + sunCol.r * sunLobe + zenith.r * fillLobe;
+          g = g + sunCol.g * sunLobe + zenith.g * fillLobe;
+          b = b + sunCol.b * sunLobe + zenith.b * fillLobe;
+
+          if (!useHdrFloat) {
+            r = Math.min(1, r);
+            g = Math.min(1, g);
+            b = Math.min(1, b);
+          } else {
+            r = Math.min(4.5, r);
+            g = Math.min(4.5, g);
+            b = Math.min(4.5, b);
+          }
 
           const idx = (y * size + x) * 4;
-          buf[idx] = Math.round(r * 255);
-          buf[idx + 1] = Math.round(g * 255);
-          buf[idx + 2] = Math.round(b * 255);
-          buf[idx + 3] = 255;
+          if (useHdrFloat) {
+            buf[idx] = r;
+            buf[idx + 1] = g;
+            buf[idx + 2] = b;
+          } else {
+            const rSrgb = r <= 0.0031308 ? r * 12.92 : 1.055 * Math.pow(r, 1 / 2.4) - 0.055;
+            const gSrgb = g <= 0.0031308 ? g * 12.92 : 1.055 * Math.pow(g, 1 / 2.4) - 0.055;
+            const bSrgb = b <= 0.0031308 ? b * 12.92 : 1.055 * Math.pow(b, 1 / 2.4) - 0.055;
+            buf[idx] = Math.round(Math.min(1, rSrgb) * 255);
+            buf[idx + 1] = Math.round(Math.min(1, gSrgb) * 255);
+            buf[idx + 2] = Math.round(Math.min(1, bSrgb) * 255);
+          }
+          buf[idx + 3] = useHdrFloat ? 1 : 255;
         }
       }
       faces.push(buf);
@@ -350,14 +588,16 @@ export class MapBuildContext {
         faces,
         size,
         Engine.TEXTUREFORMAT_RGBA,
-        Engine.TEXTURETYPE_UNSIGNED_BYTE,
+        useHdrFloat ? Engine.TEXTURETYPE_FLOAT : Engine.TEXTURETYPE_UNSIGNED_BYTE,
         true,
         false,
-        Texture.BILINEAR_SAMPLINGMODE
+        Texture.TRILINEAR_SAMPLINGMODE
       )
     );
+    envCube.gammaSpace = !useHdrFloat;
     this.scene.environmentTexture = envCube;
-    this.scene.environmentIntensity = 1.24;
+    this.scene.environmentIntensity = useHdrFloat ? 1.12 : 1.18;
+    return skyDome;
   }
 
   public createNormalTexture(
@@ -430,6 +670,7 @@ export class MapBuildContext {
     roughness = 0.72
   ): PBRMaterial {
     const mat = new PBRMaterial(name, this.scene);
+    mat.maxSimultaneousLights = 6;
     mat.albedoColor = Color3.FromHexString(hex);
     mat.metallic = metallic;
     mat.roughness = roughness;
@@ -446,6 +687,7 @@ export class MapBuildContext {
     } = {}
   ): PBRMaterial {
     const mat = new PBRMaterial(name, this.scene);
+    mat.maxSimultaneousLights = 6;
     const textures = applyProceduralSurfaceToMaterial(this.scene, mat, name, kind, {
       size: options.size ?? 128,
       ...options,
@@ -461,6 +703,7 @@ export class MapBuildContext {
 
   public createEmissiveMaterial(name: string, hex: string, intensity = 1.8): PBRMaterial {
     const mat = new PBRMaterial(name, this.scene);
+    mat.maxSimultaneousLights = 6;
     const col = Color3.FromHexString(hex);
     mat.albedoColor = col;
     mat.emissiveColor = col.scale(intensity);
@@ -567,6 +810,7 @@ export class MapBuildContext {
     mrTex.vScale = vScale;
 
     const mat = new PBRMaterial(name, this.scene);
+    mat.maxSimultaneousLights = 6;
     mat.albedoColor = Color3.White();
     mat.albedoTexture = tex;
     mat.bumpTexture = bump;
@@ -660,6 +904,7 @@ export class MapBuildContext {
     );
 
     const mat = new PBRMaterial(name, this.scene);
+    mat.maxSimultaneousLights = 6;
     mat.albedoColor = Color3.White();
     mat.albedoTexture = tex;
     mat.bumpTexture = bump;

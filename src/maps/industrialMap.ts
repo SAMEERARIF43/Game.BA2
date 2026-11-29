@@ -143,6 +143,10 @@ export function buildIndustrialMap(ctx: MapBuildContext): void {
   ctx.createBox('bay_nw_2', new Vector3(-14.3, 1.8, 14), new Vector3(0.8, 3.6, 7.2), wallMat);
   ctx.createBox('bay_se_1', new Vector3(11, 1.8, -10), new Vector3(7.5, 3.6, 0.8), wallMat);
   ctx.createBox('bay_se_2', new Vector3(14.3, 1.8, -14), new Vector3(0.8, 3.6, 7.2), wallMat);
+  ctx.addArchitecturalWallTrim('bay_nw_1_detail', new Vector3(-11, 1.8, 10), new Vector3(7.5, 3.6, 0.8), wallMat);
+  ctx.addArchitecturalWallTrim('bay_nw_2_detail', new Vector3(-14.3, 1.8, 14), new Vector3(0.8, 3.6, 7.2), wallMat);
+  ctx.addArchitecturalWallTrim('bay_se_1_detail', new Vector3(11, 1.8, -10), new Vector3(7.5, 3.6, 0.8), wallMat);
+  ctx.addArchitecturalWallTrim('bay_se_2_detail', new Vector3(14.3, 1.8, -14), new Vector3(0.8, 3.6, 7.2), wallMat);
 
   // Heavy Turbine Machinery with exhaust manifolds & telemetry console panels
   const generators: Array<[string, Vector3, Vector3]> = [

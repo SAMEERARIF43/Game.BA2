@@ -3,6 +3,7 @@ import {
   Color4,
   DirectionalLight,
   HemisphericLight,
+  Mesh,
   Scene,
   ShadowGenerator,
 } from '@babylonjs/core';
@@ -31,20 +32,26 @@ export class MapManager {
   private scene: Scene;
   private sunLight: DirectionalLight;
   private hemiLight: HemisphericLight;
+  private rimLight: DirectionalLight;
   private shadowGenerator: ShadowGenerator | null;
 
   private activeMapId: MapId | null = null;
   private activeResources: BuiltMapResources | null = null;
+  private skyDome: Mesh | null = null;
+  private cloudDriftEnabled = false;
+  private staticGeometryStats = { beforeMeshCount: 0, afterMeshCount: 0, mergedGroupCount: 0 };
 
   constructor(
     scene: Scene,
     sunLight: DirectionalLight,
     hemiLight: HemisphericLight,
+    rimLight: DirectionalLight,
     shadowGenerator: ShadowGenerator | null
   ) {
     this.scene = scene;
     this.sunLight = sunLight;
     this.hemiLight = hemiLight;
+    this.rimLight = rimLight;
     this.shadowGenerator = shadowGenerator;
   }
 
@@ -54,6 +61,20 @@ export class MapManager {
 
   public getCurrentMapId(): MapId | null {
     return this.activeMapId;
+  }
+
+  public setCloudDriftEnabled(enabled: boolean): void {
+    this.cloudDriftEnabled = enabled;
+  }
+
+  public updateSky(dt: number): void {
+    if (this.cloudDriftEnabled && this.skyDome) {
+      this.skyDome.rotation.y += dt * 0.003;
+    }
+  }
+
+  public getStaticGeometryStats(): { beforeMeshCount: number; afterMeshCount: number; mergedGroupCount: number } {
+    return this.staticGeometryStats;
   }
 
   public loadMap(mapId: MapId): MapDefinition {
@@ -78,8 +99,15 @@ export class MapManager {
     this.hemiLight.diffuse = Color3.FromHexString(def.skyHorizonHex);
     this.hemiLight.groundColor = Color3.FromHexString(def.ambientGroundHex);
 
+    const rimDirection = def.sunDirection.clone().scale(-1).normalize();
+    this.rimLight.direction.copyFrom(rimDirection);
+    const zenith = Color3.FromHexString(def.skyZenithHex);
+    const horizon = Color3.FromHexString(def.skyHorizonHex);
+    this.rimLight.diffuse = horizon.scale(0.38).add(zenith.scale(0.62));
+    this.rimLight.intensity = 0.34;
+
     const ctx = new MapBuildContext(this.scene, this.shadowGenerator);
-    ctx.createSkyDomeAndEnvironment(def);
+    this.skyDome = ctx.createSkyDomeAndEnvironment(def);
 
     switch (def.id) {
       case 'urban':
@@ -96,6 +124,8 @@ export class MapManager {
         break;
     }
 
+    ctx.finalizeStaticGeometry();
+    this.staticGeometryStats = ctx.staticGeometryStats;
     this.activeResources = ctx.resources;
     return def;
   }
@@ -125,6 +155,7 @@ export class MapManager {
 
     this.activeResources = null;
     this.activeMapId = null;
+    this.skyDome = null;
   }
 
   public dispose(): void {
