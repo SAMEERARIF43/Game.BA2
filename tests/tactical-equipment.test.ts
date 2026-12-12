@@ -198,6 +198,13 @@ test('Tactical Equipment UI: MainMenu, PauseMenu, DeathScreen, GameHUD, and SVG 
     assert.ok(html.includes('Smoke'));
     assert.ok(html.includes('Frag'));
     assert.ok(html.includes('Stun'));
+    const nav = html.match(/<nav class="([^"]*)" aria-label="Main Menu Navigation">/);
+    assert.ok(nav, 'Main menu navigation should render');
+    assert.match(nav[1], /\bflex-wrap\b/);
+    assert.match(nav[1], /\boverflow-visible\b/);
+    assert.match(nav[1], /\bsm:flex-nowrap\b/);
+    assert.doesNotMatch(nav[1], /\boverflow-x-auto\b/);
+    assert.ok(html.includes('<span>CONTROLS</span>'));
   });
 
   await t.test('PauseMenu and DeathScreen display Slot 03 Tactical Equipment selectors', () => {
@@ -255,6 +262,10 @@ test('Tactical Equipment UI: MainMenu, PauseMenu, DeathScreen, GameHUD, and SVG 
     assert.ok(deathHtml.includes('Radius 9.5m'));
     assert.ok(deathHtml.includes('Duration 3.2s'));
     assert.ok(deathHtml.includes('Cooldown 0.5s'));
+    assert.match(deathHtml, /class="[^"]*max-h-\[90dvh\][^"]*flex-col/);
+    assert.ok(deathHtml.includes('class="min-h-0 flex-1 overflow-y-auto px-1"'));
+    assert.match(deathHtml, /class="mt-4 flex shrink-0 flex-wrap[^"]*"/);
+    assert.ok(deathHtml.includes('aria-modal="true"'));
   });
 
   await t.test('GameHUD renders Slot 03 charge counter and flashbang blindness overlay when flashed', () => {

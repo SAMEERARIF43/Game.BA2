@@ -196,7 +196,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         </div>
 
-        <nav className="order-3 mt-2 flex w-full items-center gap-1 overflow-x-auto border-t border-white/10 pt-1.5 sm:order-none sm:mt-0 sm:h-full sm:w-auto sm:gap-2 sm:border-t-0 sm:pt-0" aria-label="Main Menu Navigation">
+        <nav className="order-3 mt-2 flex w-full flex-wrap items-center justify-center gap-x-1 gap-y-1 overflow-visible border-t border-white/10 pt-1.5 sm:order-none sm:mt-0 sm:h-full sm:w-auto sm:flex-nowrap sm:justify-start sm:gap-2 sm:border-t-0 sm:pt-0" aria-label="Main Menu Navigation">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
