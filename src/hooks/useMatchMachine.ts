@@ -45,6 +45,12 @@ import {
 import { toggleFullscreen } from '../utils/fullscreen';
 import { navigateToRoute, parseRouteFromLocation } from '../utils/router';
 import { registerUiAudioHandler } from '../utils/uiAudio';
+import {
+  ensurePlayerIdentity,
+  syncPlayerLoadout,
+  type PlayerLoadoutInput,
+} from '../network/statsApi';
+import { loadPlayerIdentity } from '../storage/playerIdentityStorage';
 
 function buildSoloLobbyPlayers(
   localTeam: TeamId,
@@ -198,6 +204,8 @@ export function useMatchMachine() {
   const engineRef = useRef<EngineManager | null>(null);
   const networkRef = useRef<NetworkManager | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const identityTokenRef = useRef<string | null>(loadPlayerIdentity()?.token ?? null);
+  const loadoutSyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     stateRef.current = state;
@@ -215,6 +223,40 @@ export function useMatchMachine() {
       window.clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
     }
+  }, []);
+
+  const scheduleLoadoutSync = useCallback((settings: GameSettings) => {
+    if (loadoutSyncTimerRef.current !== null) {
+      window.clearTimeout(loadoutSyncTimerRef.current);
+    }
+    loadoutSyncTimerRef.current = window.setTimeout(() => {
+      loadoutSyncTimerRef.current = null;
+      const token = identityTokenRef.current ?? loadPlayerIdentity()?.token ?? null;
+      if (!token) return;
+      const loadout: PlayerLoadoutInput = {
+        callsign: settings.callsign,
+        preferredCharacter: settings.selectedCharacterId,
+        preferredTactical: settings.tacticalEquipmentId ?? 'smoke_grenade',
+      };
+      void syncPlayerLoadout(token, loadout);
+    }, 500);
+  }, []);
+
+  useEffect(() => {
+    const settings = stateRef.current.settings;
+    void ensurePlayerIdentity({
+      callsign: settings.callsign,
+      preferredCharacter: settings.selectedCharacterId,
+      preferredTactical: settings.tacticalEquipmentId ?? 'smoke_grenade',
+    }).then((identity) => {
+      if (identity) identityTokenRef.current = identity.token;
+    });
+    return () => {
+      if (loadoutSyncTimerRef.current !== null) {
+        window.clearTimeout(loadoutSyncTimerRef.current);
+        loadoutSyncTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Initialize Babylon EngineManager and Colyseus NetworkManager once on mount
@@ -459,8 +501,9 @@ export function useMatchMachine() {
       const saved = savePersistedSettings(next);
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
       engineRef.current?.updateSettings(saved);
+      scheduleLoadoutSync(saved);
     },
-    [dispatchAction]
+    [dispatchAction, scheduleLoadoutSync]
   );
 
   const updateCallsign = useCallback(
@@ -468,15 +511,17 @@ export function useMatchMachine() {
       const saved = savePersistedSettings({ ...stateRef.current.settings, callsign });
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
       engineRef.current?.updateSettings(saved);
+      scheduleLoadoutSync(saved);
     },
-    [dispatchAction]
+    [dispatchAction, scheduleLoadoutSync]
   );
 
   const resetSettings = useCallback(() => {
     const reset = resetPersistedSettings();
     dispatchAction({ type: 'SETTINGS_UPDATED', settings: reset });
     engineRef.current?.updateSettings(reset);
-  }, [dispatchAction]);
+    scheduleLoadoutSync(reset);
+  }, [dispatchAction, scheduleLoadoutSync]);
 
   const playOfflineTdm = useCallback(() => {
     const mapId = stateRef.current.selectedMapId;
@@ -579,8 +624,9 @@ export function useMatchMachine() {
         selectedGunId: nextGun ?? prev.selectedGunId,
       });
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
+      scheduleLoadoutSync(saved);
     },
-    [dispatchAction]
+    [dispatchAction, scheduleLoadoutSync]
   );
 
   const selectGun = useCallback(
@@ -616,8 +662,9 @@ export function useMatchMachine() {
         tacticalEquipmentId: id,
       });
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
+      scheduleLoadoutSync(saved);
     },
-    [dispatchAction]
+    [dispatchAction, scheduleLoadoutSync]
   );
 
   const previewShowcase = useCallback((focus: 'gun' | 'knife', offsetX = 0) => {
@@ -655,6 +702,7 @@ export function useMatchMachine() {
             ...options,
             characterId: latestSettings.selectedCharacterId,
             weaponId: latestSettings.selectedGunId,
+            playerToken: identityTokenRef.current ?? loadPlayerIdentity()?.token,
           },
           epoch
         );
@@ -765,7 +813,8 @@ export function useMatchMachine() {
           password,
           latestSettings.selectedCharacterId,
           latestSettings.selectedGunId,
-          epoch
+          epoch,
+          identityTokenRef.current ?? loadPlayerIdentity()?.token
         );
 
         if (stateRef.current.connectionEpoch !== epoch) {

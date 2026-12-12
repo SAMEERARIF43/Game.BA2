@@ -4,6 +4,7 @@ export type { ChatChannel, ChatMessage, ChatPayload } from './chat';
 
 export interface CreatePrivateMatchOptions {
   playerName: string;
+  playerToken?: string;
   roomName: string;
   mapId: MapId;
   mode?: GameMode;

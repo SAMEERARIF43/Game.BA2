@@ -20,6 +20,24 @@ import {
   RemoteFireEvent,
   RoomLookupSummary,
 } from './types';
+import { resolveStatsApiBaseUrl } from '../network/statsApi';
+
+export function buildPrivateRoomJoinOptions(
+  playerName: string,
+  password: string | undefined,
+  characterId: CharacterId | undefined,
+  weaponId: GunId | undefined,
+  playerToken: string | undefined
+): Record<string, unknown> {
+  const options: Record<string, unknown> = {
+    playerName,
+    password: password ?? '',
+  };
+  if (characterId) options.characterId = characterId;
+  if (weaponId) options.weaponId = weaponId;
+  if (playerToken) options.playerToken = playerToken;
+  return options;
+}
 
 export interface NetworkManagerCallbacks {
   onStateUpdate: (snapshot: LobbyRoomSnapshot, epoch?: number) => void;
@@ -180,7 +198,8 @@ export class NetworkManager {
     password?: string,
     characterId?: CharacterId,
     weaponId?: GunId,
-    expectedEpoch?: number
+    expectedEpoch?: number,
+    playerToken?: string
   ): Promise<LobbyRoomSnapshot> {
     const attemptId = ++this.connectAttemptId;
     if (this.room) {
@@ -200,12 +219,16 @@ export class NetworkManager {
     }
 
     try {
-      const room = await this.client.joinById(normalized, {
-        playerName,
-        password: password ?? '',
-        characterId,
-        weaponId,
-      });
+      const room = await this.client.joinById(
+        normalized,
+        buildPrivateRoomJoinOptions(
+          playerName,
+          password,
+          characterId,
+          weaponId,
+          playerToken
+        )
+      );
       if (attemptId !== this.connectAttemptId) {
         try {
           await room.leave(true);
