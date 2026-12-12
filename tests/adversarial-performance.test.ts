@@ -234,15 +234,15 @@ test('ADVERSARIAL & PERFORMANCE: 15 Multi-Vector Attack Scenarios, Micro-Benchma
   await t.test('Scenario 7: Rate-of-fire spam against multiple targets in sub-cooldown', () => {
     // In production MatchRoom, rate of fire is enforced via this.lastShotAt.
     // Verify weapon minFireIntervalMs * 0.72 correctly guards consecutive shots.
-    const minInterval = 850; // AWP-50 Sniper
-    const threshold = minInterval * 0.72; // 612ms
+    const minInterval = 1000; // AWP-50 Sniper: 60 RPM
+    const threshold = minInterval * 0.72; // 720ms
     let lastShotAt = 1000;
 
-    const rapidShotTime = 1200; // 200ms delta < 612ms
+    const rapidShotTime = 1200; // 200ms delta < 720ms
     const isRapid = rapidShotTime - lastShotAt < threshold;
     assert.strictEqual(isRapid, true, 'Sub-interval shot must be recognized as rate-of-fire violation');
 
-    const validShotTime = 1700; // 700ms delta > 612ms
+    const validShotTime = 1750; // 750ms delta > 720ms
     const isValid = validShotTime - lastShotAt < threshold;
     assert.strictEqual(isValid, false, 'Legitimate cadence must be permitted');
   });

@@ -1,3 +1,5 @@
+import { WEAPON_IDS, WEAPON_REGISTRY, type WeaponId } from '../src/shared/loadoutRegistry';
+
 export type ServerMapId = 'urban' | 'desert' | 'industrial' | 'forest';
 
 export interface Vec3Tuple {
@@ -181,68 +183,35 @@ export const SERVER_MAP_LAYOUTS: Record<ServerMapId, ServerMapLayout> = {
 };
 
 export interface ServerWeaponSpec {
-  id: 'shotgun' | 'ak47' | 'smg' | 'sniper' | 'pistol' | 'knife';
+  id: WeaponId;
   name: string;
   damage: number;
   headshotMultiplier: number;
   minFireIntervalMs: number;
   range: number;
+  magSize: number;
+  rpm: number;
   pellets?: number;
   isMelee?: boolean;
 }
 
-export const SERVER_WEAPONS: Record<string, ServerWeaponSpec> = {
-  shotgun: {
-    id: 'shotgun',
-    name: 'M870 Combat Shotgun',
-    damage: 16,
-    headshotMultiplier: 1.5,
-    minFireIntervalMs: 750,
-    range: 45,
-    pellets: 8,
-  },
-  ak47: {
-    id: 'ak47',
-    name: 'AK-47 Heavy Rifle',
-    damage: 34,
-    headshotMultiplier: 2.0,
-    minFireIntervalMs: 65,
-    range: 185,
-  },
-  smg: {
-    id: 'smg',
-    name: 'Vector-9 SMG',
-    damage: 21,
-    headshotMultiplier: 1.85,
-    minFireIntervalMs: 42,
-    range: 125,
-  },
-  sniper: {
-    id: 'sniper',
-    name: 'AWP-50 Sniper',
-    damage: 115,
-    headshotMultiplier: 2.5,
-    minFireIntervalMs: 850,
-    range: 300,
-  },
-  pistol: {
-    id: 'pistol',
-    name: 'USP-45 Tactical',
-    damage: 38,
-    headshotMultiplier: 2.2,
-    minFireIntervalMs: 165,
-    range: 120,
-  },
-  knife: {
-    id: 'knife',
-    name: 'K-Bar Combat Knife',
-    damage: 75,
-    headshotMultiplier: 1.6,
-    minFireIntervalMs: 400,
-    range: 2.8,
-    isMelee: true,
-  },
-};
+export const SERVER_WEAPONS: Record<string, ServerWeaponSpec> = Object.fromEntries(
+  WEAPON_IDS.map((id) => {
+    const entry = WEAPON_REGISTRY[id];
+    return [id, {
+      id,
+      name: entry.name,
+      damage: entry.damage,
+      headshotMultiplier: entry.headshotMultiplier,
+      minFireIntervalMs: entry.minFireIntervalMs,
+      range: entry.range,
+      magSize: entry.magSize,
+      rpm: entry.rpm,
+      pellets: entry.pellets,
+      isMelee: entry.isMelee,
+    }];
+  })
+) as Record<string, ServerWeaponSpec>;
 
 export function isValidMapId(value: string): value is ServerMapId {
   return value === 'urban' || value === 'desert' || value === 'industrial' || value === 'forest';

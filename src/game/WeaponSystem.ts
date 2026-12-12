@@ -47,6 +47,7 @@ import {
   WeaponId,
   WeaponRuntimeState,
 } from './types';
+import { getScopeZoomSteps, WEAPON_REGISTRY } from '../shared/loadoutRegistry';
 
 const CASING_POOL_CAPACITY = 24;
 const IMPACT_POOL_CAPACITY = 64;
@@ -616,8 +617,9 @@ export class WeaponSystem {
 
   public cycleScopeMagnification(): void {
     if (this.activeId !== 'sniper') return;
-    this.scopeMagnification =
-      this.scopeMagnification === 4 ? 6 : this.scopeMagnification === 6 ? 8 : 4;
+    const steps = getScopeZoomSteps(this.activeId);
+    const currentIndex = steps.indexOf(this.scopeMagnification);
+    this.scopeMagnification = steps[(currentIndex + 1) % steps.length] ?? 4;
     this.audio.playReloadMagIn();
   }
 
@@ -629,7 +631,8 @@ export class WeaponSystem {
     const cfg = WEAPONS[this.activeId];
     if (this.activeId === 'sniper') {
       const fovRatio =
-        this.scopeMagnification === 4 ? 0.25 : this.scopeMagnification === 6 ? 0.165 : 0.125;
+        WEAPON_REGISTRY.sniper.scopeZoomRatios?.[this.scopeMagnification] ??
+        WEAPON_REGISTRY.sniper.adsZoomRatio;
       return { ...cfg, adsFovRatio: fovRatio };
     }
     return cfg;

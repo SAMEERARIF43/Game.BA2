@@ -21,6 +21,7 @@ import { PooledTracerRingBuffer, getVfxQualityBudget } from '../game/combatVfx';
 import { GameMode, isHostile } from '../game/gameModeRules';
 import { getCharacterForWeaponId } from '../game/loadoutRules';
 import { CharacterId, GraphicsQuality, HitZone, MatchParticipant, WeaponId } from '../game/types';
+import { resolveWeaponId } from '../shared/loadoutRegistry';
 import { MapDefinition, TeamId } from '../maps/types';
 import { MatchManager, RESPAWN_DELAY_SEC } from '../match/MatchManager';
 
@@ -1243,11 +1244,7 @@ export class BotManager {
   }
 
   private mapWeaponNameToId(weaponName: string): WeaponId {
-    if (weaponName.includes('SMG')) return 'smg';
-    if (weaponName.includes('Shotgun')) return 'shotgun';
-    if (weaponName.includes('Sniper')) return 'sniper';
-    if (weaponName.includes('Pistol') || weaponName.includes('USP')) return 'pistol';
-    return 'ak47';
+    return resolveWeaponId(weaponName) ?? 'ak47';
   }
 
   private createBotAgent(

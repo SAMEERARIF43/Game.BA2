@@ -7,6 +7,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { GraphicsQuality, WeaponId } from './types';
+import { WEAPON_REGISTRY } from '../shared/loadoutRegistry';
 
 export interface VfxQualityBudget {
   muzzleLightEnabled: boolean;
@@ -89,92 +90,13 @@ export function getVfxQualityBudget(quality: GraphicsQuality): VfxQualityBudget 
   };
 }
 
-const WEAPON_FEEL_PROFILES: Record<WeaponId, WeaponFeelProfile> = {
-  shotgun: {
-    kickBack: 0.092,
-    kickRotX: 0.138,
-    kickYaw: 0.012,
-    kickRoll: 0.052,
-    fovKickRad: 0.022,
-    adsAttenuation: 0.42,
-    muzzleScale: 1.28,
-    tracerThickness: 0.016,
-    tracerDuration: 0.055,
-    casingKind: 'shotgunHull',
-    casingDelaySec: 0,
-    boltCyclePulseAtSec: 0.24,
-  },
-  ak47: {
-    kickBack: 0.064,
-    kickRotX: 0.104,
-    kickYaw: 0.014,
-    kickRoll: 0.026,
-    fovKickRad: 0.011,
-    adsAttenuation: 0.36,
-    muzzleScale: 1.05,
-    tracerThickness: 0.022,
-    tracerDuration: 0.062,
-    casingKind: 'brassRifle',
-    casingDelaySec: 0,
-    boltCyclePulseAtSec: 0,
-  },
-  smg: {
-    kickBack: 0.036,
-    kickRotX: 0.048,
-    kickYaw: 0.024,
-    kickRoll: 0.034,
-    fovKickRad: 0.0055,
-    adsAttenuation: 0.44,
-    muzzleScale: 0.78,
-    tracerThickness: 0.016,
-    tracerDuration: 0.052,
-    casingKind: 'brassPistol',
-    casingDelaySec: 0,
-    boltCyclePulseAtSec: 0,
-  },
-  sniper: {
-    kickBack: 0.105,
-    kickRotX: 0.155,
-    kickYaw: 0.01,
-    kickRoll: 0.036,
-    fovKickRad: 0.028,
-    adsAttenuation: 0.25,
-    muzzleScale: 1.38,
-    tracerThickness: 0.028,
-    tracerDuration: 0.095,
-    casingKind: 'brassHeavy',
-    casingDelaySec: 0.34,
-    boltCyclePulseAtSec: 0.34,
-  },
-  pistol: {
-    kickBack: 0.052,
-    kickRotX: 0.088,
-    kickYaw: 0.009,
-    kickRoll: 0.02,
-    fovKickRad: 0.0075,
-    adsAttenuation: 0.4,
-    muzzleScale: 0.74,
-    tracerThickness: 0.015,
-    tracerDuration: 0.054,
-    casingKind: 'brassPistol',
-    casingDelaySec: 0,
-    boltCyclePulseAtSec: 0,
-  },
-  knife: {
-    kickBack: 0.02,
-    kickRotX: 0.03,
-    kickYaw: 0.01,
-    kickRoll: 0.02,
-    fovKickRad: 0.008,
-    adsAttenuation: 1.0,
-    muzzleScale: 0,
-    tracerThickness: 0.01,
-    tracerDuration: 0.05,
-    casingKind: 'none',
-    casingDelaySec: 0,
-    boltCyclePulseAtSec: 0,
-  },
-};
+const WEAPON_FEEL_PROFILES: Record<WeaponId, WeaponFeelProfile> =
+  Object.fromEntries(
+    (Object.keys(WEAPON_REGISTRY) as WeaponId[]).map((weaponId) => [
+      weaponId,
+      WEAPON_REGISTRY[weaponId].feel as WeaponFeelProfile,
+    ])
+  ) as Record<WeaponId, WeaponFeelProfile>;
 
 export function getWeaponFeelProfile(weaponId: WeaponId): WeaponFeelProfile {
   return WEAPON_FEEL_PROFILES[weaponId] ?? WEAPON_FEEL_PROFILES.ak47;

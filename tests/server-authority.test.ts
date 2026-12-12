@@ -370,12 +370,12 @@ test('Server Authority: Hit-Zone Security & Anti-Cheat Scenarios', async (t) => 
 
   await t.test('SCENARIO 10: Fire-rate violation -> Rejected', () => {
     const target = { ...baseTarget };
-    // Sniper minFireIntervalMs is 850ms (min interval * 0.72 = 612ms)
+    // Sniper minFireIntervalMs is derived from 60 RPM (1000ms; min interval * 0.72 = 720ms)
     const rofContext = {
       ...defaultContext,
       checkRateOfFire: true,
       lastShotTime: 10000,
-      currentTime: 10250, // 250ms later < 612ms threshold
+      currentTime: 10250, // 250ms later < 720ms threshold
     };
 
     const result = validateAuthoritativeHit(
@@ -397,7 +397,7 @@ test('Server Authority: Hit-Zone Security & Anti-Cheat Scenarios', async (t) => 
     // Paced shot after interval passes
     const validPacedContext = {
       ...rofContext,
-      currentTime: 10700, // 700ms later > 612ms threshold
+      currentTime: 10750, // 750ms later > 720ms threshold
     };
     const validResult = validateAuthoritativeHit(
       baseShooter,

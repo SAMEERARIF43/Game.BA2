@@ -12,6 +12,7 @@ import {
   WEAPON_IDS,
   WeaponId,
 } from './types';
+import { getCharacterForWeaponId as getCharacterForWeaponIdFromRegistry } from '../shared/loadoutRegistry';
 
 export const GUN_LOCKED_WHILE_ALIVE_MESSAGE =
   'Gun locked while alive — select next gun on death or before spawn';
@@ -95,19 +96,7 @@ export function getSignatureGunForCharacter(characterId: CharacterId): GunId {
 }
 
 export function getCharacterForWeaponId(weaponId: WeaponId): CharacterId {
-  switch (weaponId) {
-    case 'smg':
-      return 'vanguard';
-    case 'shotgun':
-      return 'breacher';
-    case 'sniper':
-      return 'marksman';
-    case 'ak47':
-    case 'pistol':
-    case 'knife':
-    default:
-      return 'assault';
-  }
+  return getCharacterForWeaponIdFromRegistry(weaponId);
 }
 
 export function canSwitchGunImmediately(phase: MatchPhase, isAlive: boolean): boolean {

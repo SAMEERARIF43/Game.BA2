@@ -293,7 +293,7 @@ test('RES-3: Complete Production Firing-Path Integration Test (MatchRoom -> appl
     const shooterClient = createMockClient('p_shooter');
     room.clients.push(shooterClient as any);
 
-    // Sniper minFireIntervalMs is 850ms (min interval * 0.72 = 612ms)
+    // Sniper minFireIntervalMs is derived from 60 RPM (1000ms; * 0.72 = 720ms)
     const shooter = addPlayer('p_shooter', 'blue', 8, 0, 0, 0, 0, 'sniper');
     const target = addPlayer('p_target', 'red', 8, 0, 15, 0, 0, 'ak47');
 
@@ -311,7 +311,7 @@ test('RES-3: Complete Production Firing-Path Integration Test (MatchRoom -> appl
     target.health = 100;
     target.isAlive = true;
 
-    // Immediate second shot (within 50ms < 612ms threshold)
+    // Immediate second shot (within 50ms < 720ms threshold)
     (room as any).onMessageEvents.emit('player_fire', shooterClient, {
       weaponId: 'sniper',
       targetId: target.id,

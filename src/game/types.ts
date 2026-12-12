@@ -1,25 +1,25 @@
 import { MapId, TeamId } from '../maps/types';
 import { KeybindingsConfig } from '../settings/keybindings';
 import type { BombPhase, BombSiteId, GameMode } from './gameModeRules';
+import {
+  CHARACTER_IDS as SHARED_CHARACTER_IDS,
+  CHARACTER_REGISTRY,
+  GUN_IDS as SHARED_GUN_IDS,
+  WEAPON_IDS as SHARED_WEAPON_IDS,
+  WEAPON_REGISTRY,
+  type CharacterId as SharedCharacterId,
+  type GunId as SharedGunId,
+  type WeaponId as SharedWeaponId,
+} from '../shared/loadoutRegistry';
 
 export type { BombPhase, BombSiteId, GameMode } from './gameModeRules';
 
-export type GunId = 'shotgun' | 'ak47' | 'smg' | 'sniper' | 'pistol';
-
-export type WeaponId = GunId | 'knife';
-
-export const GUN_IDS: readonly GunId[] = ['shotgun', 'ak47', 'smg', 'sniper', 'pistol'];
-
-export const WEAPON_IDS: readonly WeaponId[] = ['shotgun', 'ak47', 'smg', 'sniper', 'pistol', 'knife'];
-
-export type CharacterId = 'assault' | 'vanguard' | 'breacher' | 'marksman';
-
-export const CHARACTER_IDS: readonly CharacterId[] = [
-  'assault',
-  'vanguard',
-  'breacher',
-  'marksman',
-];
+export type GunId = SharedGunId;
+export type WeaponId = SharedWeaponId;
+export type CharacterId = SharedCharacterId;
+export const GUN_IDS = SHARED_GUN_IDS;
+export const WEAPON_IDS = SHARED_WEAPON_IDS;
+export const CHARACTER_IDS = SHARED_CHARACTER_IDS;
 
 export interface CharacterConfig {
   id: CharacterId;
@@ -35,42 +35,42 @@ export interface CharacterConfig {
 export const CHARACTERS: Record<CharacterId, CharacterConfig> = {
   assault: {
     id: 'assault',
-    callsign: 'Kodiak',
+    callsign: CHARACTER_REGISTRY.assault.callsign,
     fullName: 'Vance "Kodiak" Ortiz',
-    role: 'Assault',
-    silhouetteLabel: 'Male · Tactical Rifleman',
-    signatureGunId: 'ak47',
-    accentHex: '#f59e0b',
+    role: CHARACTER_REGISTRY.assault.role,
+    silhouetteLabel: CHARACTER_REGISTRY.assault.visualPreset.silhouette,
+    signatureGunId: CHARACTER_REGISTRY.assault.signatureWeaponId,
+    accentHex: CHARACTER_REGISTRY.assault.visualPreset.accentHex,
     gearSummary: 'Cropped hair, boom headset, tactical scarf & medium rifleman carrier',
   },
   vanguard: {
     id: 'vanguard',
-    callsign: 'Valkyrie',
+    callsign: CHARACTER_REGISTRY.vanguard.callsign,
     fullName: 'Kira "Valkyrie" Lin',
-    role: 'Vanguard',
-    silhouetteLabel: 'Female · Agile Skirmisher',
-    signatureGunId: 'smg',
-    accentHex: '#38bdf8',
+    role: CHARACTER_REGISTRY.vanguard.role,
+    silhouetteLabel: CHARACTER_REGISTRY.vanguard.visualPreset.silhouette,
+    signatureGunId: CHARACTER_REGISTRY.vanguard.signatureWeaponId,
+    accentHex: CHARACTER_REGISTRY.vanguard.visualPreset.accentHex,
     gearSummary: 'Ponytail silhouette, wrap glasses, light agility vest & SMG rig',
   },
   breacher: {
     id: 'breacher',
-    callsign: 'Titan',
+    callsign: CHARACTER_REGISTRY.breacher.callsign,
     fullName: 'Marcus "Titan" Cole',
-    role: 'Breacher',
-    silhouetteLabel: 'Male · Heavy Enforcer',
-    signatureGunId: 'shotgun',
-    accentHex: '#ef4444',
+    role: CHARACTER_REGISTRY.breacher.role,
+    silhouetteLabel: CHARACTER_REGISTRY.breacher.visualPreset.silhouette,
+    signatureGunId: CHARACTER_REGISTRY.breacher.signatureWeaponId,
+    accentHex: CHARACTER_REGISTRY.breacher.visualPreset.accentHex,
     gearSummary: 'Full ballistic visor helmet, mandible guard, wide pauldrons & shell loops',
   },
   marksman: {
     id: 'marksman',
-    callsign: 'Spectre',
+    callsign: CHARACTER_REGISTRY.marksman.callsign,
     fullName: 'Soren "Spectre" Falk',
-    role: 'Marksman',
-    silhouetteLabel: 'Recon · Hooded Sniper',
-    signatureGunId: 'sniper',
-    accentHex: '#10b981',
+    role: CHARACTER_REGISTRY.marksman.role,
+    silhouetteLabel: CHARACTER_REGISTRY.marksman.visualPreset.silhouette,
+    signatureGunId: CHARACTER_REGISTRY.marksman.signatureWeaponId,
+    accentHex: CHARACTER_REGISTRY.marksman.visualPreset.accentHex,
     gearSummary: 'Draped stealth hood, single-eye rangefinder optic & long recon cloak',
   },
 };
@@ -280,142 +280,35 @@ export interface WeaponConfig {
   moveSpeedMultiplier?: number;
 }
 
-export const WEAPONS: Record<WeaponId, WeaponConfig> = {
-  shotgun: {
-    id: 'shotgun',
-    slot: 1,
-    name: 'M870 Combat Shotgun',
-    shortName: 'Shotgun',
-    category: 'Pump Shotgun',
-    fireMode: 'semi',
-    rpm: 78,
-    pellets: 8,
-    damage: 16,
-    headshotMultiplier: 1.5,
-    magSize: 8,
-    reserveMax: 40,
-    reloadTimeSec: 2.0,
-    hipSpread: 0.056,
-    adsSpread: 0.036,
-    recoilPitch: 0.068,
-    recoilYaw: 0.016,
-    adsFovRatio: 0.84,
-    range: 45,
-    suppressed: false,
-    moveSpeedMultiplier: 1.0,
-  },
-  ak47: {
-    id: 'ak47',
-    slot: 1,
-    name: 'AK-47 Heavy Rifle',
-    shortName: 'AK-47',
-    category: 'Assault Rifle',
-    fireMode: 'auto',
-    rpm: 600,
-    damage: 34,
-    headshotMultiplier: 2.0,
-    magSize: 30,
-    reserveMax: 120,
-    reloadTimeSec: 1.85,
-    hipSpread: 0.024,
-    adsSpread: 0.0024,
-    recoilPitch: 0.032,
-    recoilYaw: 0.013,
-    adsFovRatio: 0.74,
-    range: 185,
-    suppressed: false,
-    moveSpeedMultiplier: 1.0,
-  },
-  smg: {
-    id: 'smg',
-    slot: 1,
-    name: 'Vector-9 SMG',
-    shortName: 'SMG',
-    category: 'Submachine Gun',
-    fireMode: 'auto',
-    rpm: 960,
-    damage: 21,
-    headshotMultiplier: 1.85,
-    magSize: 36,
-    reserveMax: 144,
-    reloadTimeSec: 1.35,
-    hipSpread: 0.013,
-    adsSpread: 0.0032,
-    recoilPitch: 0.013,
-    recoilYaw: 0.006,
-    adsFovRatio: 0.82,
-    range: 125,
-    suppressed: false,
-    moveSpeedMultiplier: 1.08,
-  },
-  sniper: {
-    id: 'sniper',
-    slot: 1,
-    name: 'AWP-50 Sniper',
-    shortName: 'Sniper',
-    category: 'Precision Rifle',
-    fireMode: 'semi',
-    rpm: 60,
-    damage: 115,
-    headshotMultiplier: 2.5,
-    magSize: 6,
-    reserveMax: 30,
-    reloadTimeSec: 2.4,
-    hipSpread: 0.058,
-    adsSpread: 0.0001,
-    recoilPitch: 0.088,
-    recoilYaw: 0.015,
-    adsFovRatio: 0.25,
-    range: 300,
-    suppressed: false,
-    moveSpeedMultiplier: 0.96,
-  },
-  pistol: {
-    id: 'pistol',
-    slot: 1,
-    name: 'USP-45 Tactical',
-    shortName: 'Pistol',
-    category: 'Sidearm',
-    fireMode: 'semi',
-    rpm: 360,
-    damage: 38,
-    headshotMultiplier: 2.2,
-    magSize: 12,
-    reserveMax: 60,
-    reloadTimeSec: 1.15,
-    hipSpread: 0.014,
-    adsSpread: 0.0015,
-    recoilPitch: 0.028,
-    recoilYaw: 0.006,
-    adsFovRatio: 0.86,
-    range: 120,
-    suppressed: false,
-    moveSpeedMultiplier: 1.05,
-  },
-  knife: {
-    id: 'knife',
-    slot: 2,
-    name: 'K-Bar Combat Knife',
-    shortName: 'Knife',
-    category: 'Tactical Melee',
-    fireMode: 'semi',
-    rpm: 140,
-    damage: 75,
-    headshotMultiplier: 1.6,
-    magSize: 0,
-    reserveMax: 0,
-    reloadTimeSec: 0,
-    hipSpread: 0.001,
-    adsSpread: 0.001,
-    recoilPitch: 0.01,
-    recoilYaw: 0.005,
-    adsFovRatio: 0.94,
-    range: 2.8,
-    suppressed: true,
-    isMelee: true,
-    moveSpeedMultiplier: 1.12,
-  },
-};
+export const WEAPONS: Record<WeaponId, WeaponConfig> = Object.fromEntries(
+  WEAPON_IDS.map((id) => {
+    const entry = WEAPON_REGISTRY[id];
+    return [id, {
+      id: entry.id,
+      slot: entry.slot,
+      name: entry.name,
+      shortName: entry.shortName,
+      category: entry.category,
+      fireMode: entry.fireMode,
+      rpm: entry.rpm,
+      pellets: entry.pellets,
+      damage: entry.damage,
+      headshotMultiplier: entry.headshotMultiplier,
+      magSize: entry.magSize,
+      reserveMax: entry.reserveMax,
+      reloadTimeSec: entry.reloadSeconds,
+      hipSpread: entry.hipSpread,
+      adsSpread: entry.adsSpread,
+      recoilPitch: entry.recoilPitch,
+      recoilYaw: entry.recoilYaw,
+      adsFovRatio: entry.adsZoomRatio,
+      range: entry.range,
+      suppressed: entry.suppressed,
+      isMelee: entry.isMelee,
+      moveSpeedMultiplier: entry.moveSpeedMultiplier,
+    }];
+  })
+) as Record<WeaponId, WeaponConfig>;
 
 export interface WeaponRuntimeState {
   id: WeaponId;

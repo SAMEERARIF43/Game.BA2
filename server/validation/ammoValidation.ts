@@ -1,4 +1,5 @@
 import { SERVER_WEAPONS } from '../mapSpawns.ts';
+import { WEAPON_IDS, WEAPON_REGISTRY } from '../../src/shared/loadoutRegistry.ts';
 
 export interface PlayerValidationState {
   ammo: Record<string, number>;
@@ -10,14 +11,12 @@ export interface PlayerValidationState {
   suspiciousCount: number;
 }
 
-const DEFAULT_MAG_SIZES: Record<string, number> = {
-  ak47: 30,
-  smg: 35,
-  shotgun: 8,
-  sniper: 5,
-  pistol: 12,
-  knife: 999,
-};
+const DEFAULT_MAG_SIZES: Record<string, number> = Object.fromEntries(
+  WEAPON_IDS.map((weaponId) => [
+    weaponId,
+    WEAPON_REGISTRY[weaponId].magSize,
+  ])
+) as Record<string, number>;
 
 export function getInitialMagSize(weaponId: string): number {
   return DEFAULT_MAG_SIZES[weaponId] ?? 30;
