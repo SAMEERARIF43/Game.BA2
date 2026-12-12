@@ -22,7 +22,7 @@ import {
 } from './types';
 
 export interface NetworkManagerCallbacks {
-  onStateUpdate: (snapshot: LobbyRoomSnapshot) => void;
+  onStateUpdate: (snapshot: LobbyRoomSnapshot, epoch?: number) => void;
   onRemoteFire: (event: RemoteFireEvent) => void;
   onHitConfirm: (event: NetworkHitConfirmEvent) => void;
   onPlayerDamaged: (event: NetworkDamagedEvent) => void;
@@ -31,8 +31,8 @@ export interface NetworkManagerCallbacks {
   onTeamPing?: (event: NetworkPingEvent) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onChatUpdate?: (messages: ChatMessage[]) => void;
-  onSystemNotice: (message: string) => void;
-  onDisconnected: (reason: string) => void;
+  onSystemNotice: (message: string, epoch?: number) => void;
+  onDisconnected: (reason: string, epoch?: number) => void;
 }
 
 function getColyseusEndpoint(): string {
@@ -54,7 +54,10 @@ export class NetworkManager {
   private callbacks: NetworkManagerCallbacks;
   private intentionalLeave = false;
   private chatHistory: ChatMessage[] = [];
+  private seenChatIds = new Set<string>();
   private localChatSeq = 0;
+  private connectAttemptId = 0;
+  private roomEpoch: number | undefined = undefined;
 
   constructor(callbacks: NetworkManagerCallbacks) {
     this.callbacks = callbacks;
@@ -63,6 +66,10 @@ export class NetworkManager {
 
   public isConnected(): boolean {
     return this.room !== null;
+  }
+
+  public getRoomEpoch(): number | undefined {
+    return this.roomEpoch;
   }
 
   public getLocalSessionId(): string {
@@ -74,6 +81,7 @@ export class NetworkManager {
   }
 
   public clearChatMessages(): void {
+    this.seenChatIds.clear();
     if (this.chatHistory.length === 0) return;
     this.chatHistory = [];
     this.callbacks.onChatUpdate?.([]);
@@ -96,10 +104,28 @@ export class NetworkManager {
     return msg;
   }
 
-  private appendChatMessage(msg: ChatMessage): void {
-    this.chatHistory = [...this.chatHistory.slice(-(CHAT_HISTORY_LIMIT - 1)), msg];
+  public appendChatMessage(msg: ChatMessage): boolean {
+    const msgId = typeof msg.id === 'string' ? msg.id.trim() : '';
+    if (
+      msgId &&
+      (this.seenChatIds.has(msgId) || this.chatHistory.some((existing) => existing.id === msgId))
+    ) {
+      return false;
+    }
+
+    const nextHistory = [...this.chatHistory.slice(-(CHAT_HISTORY_LIMIT - 1)), msg];
+    this.chatHistory = nextHistory;
+    if (msgId) {
+      this.seenChatIds.add(msgId);
+      if (this.seenChatIds.size > CHAT_HISTORY_LIMIT * 4) {
+        const retained = new Set(nextHistory.map((entry) => entry.id));
+        this.seenChatIds = retained;
+      }
+    }
+
     this.callbacks.onChatMessage?.(msg);
     this.callbacks.onChatUpdate?.([...this.chatHistory]);
+    return true;
   }
 
   public async lookupRoom(code: string): Promise<RoomLookupSummary> {
@@ -117,13 +143,34 @@ export class NetworkManager {
     return body.room;
   }
 
-  public async createPrivateMatch(options: CreatePrivateMatchOptions): Promise<LobbyRoomSnapshot> {
-    await this.leaveRoom();
+  public async createPrivateMatch(
+    options: CreatePrivateMatchOptions,
+    expectedEpoch?: number
+  ): Promise<LobbyRoomSnapshot> {
+    const attemptId = ++this.connectAttemptId;
+    if (this.room) {
+      await this.closeActiveRoom();
+    } else {
+      this.roomEpoch = undefined;
+    }
+    if (attemptId !== this.connectAttemptId) {
+      throw new Error('Connection attempt cancelled.');
+    }
     this.intentionalLeave = false;
     this.clearChatMessages();
 
     const room = await this.client.create('match', options);
-    this.attachRoomListeners(room);
+    if (attemptId !== this.connectAttemptId) {
+      try {
+        await room.leave(true);
+      } catch {
+        // Ignore error leaving superseded room
+      }
+      throw new Error('Connection attempt cancelled or superseded.');
+    }
+
+    this.roomEpoch = expectedEpoch;
+    this.attachRoomListeners(room, expectedEpoch);
     return this.extractSnapshot(room);
   }
 
@@ -132,9 +179,18 @@ export class NetworkManager {
     playerName: string,
     password?: string,
     characterId?: CharacterId,
-    weaponId?: GunId
+    weaponId?: GunId,
+    expectedEpoch?: number
   ): Promise<LobbyRoomSnapshot> {
-    await this.leaveRoom();
+    const attemptId = ++this.connectAttemptId;
+    if (this.room) {
+      await this.closeActiveRoom();
+    } else {
+      this.roomEpoch = undefined;
+    }
+    if (attemptId !== this.connectAttemptId) {
+      throw new Error('Connection attempt cancelled.');
+    }
     this.intentionalLeave = false;
     this.clearChatMessages();
 
@@ -150,7 +206,16 @@ export class NetworkManager {
         characterId,
         weaponId,
       });
-      this.attachRoomListeners(room);
+      if (attemptId !== this.connectAttemptId) {
+        try {
+          await room.leave(true);
+        } catch {
+          // Ignore error leaving superseded room
+        }
+        throw new Error('Connection attempt cancelled or superseded.');
+      }
+      this.roomEpoch = expectedEpoch;
+      this.attachRoomListeners(room, expectedEpoch);
       return this.extractSnapshot(room);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to join room.';
@@ -279,8 +344,9 @@ export class NetworkManager {
     this.room?.send('request_respawn', weaponId ? { weaponId } : {});
   }
 
-  public async leaveRoom(): Promise<void> {
+  private async closeActiveRoom(): Promise<void> {
     const active = this.room;
+    this.roomEpoch = undefined;
     this.clearChatMessages();
     if (!active) return;
     this.intentionalLeave = true;
@@ -292,63 +358,87 @@ export class NetworkManager {
     }
   }
 
-  private attachRoomListeners(room: Room): void {
+  public async leaveRoom(): Promise<void> {
+    this.connectAttemptId++;
+    await this.closeActiveRoom();
+  }
+
+  public async leaveRoomIfEpoch(epoch: number): Promise<void> {
+    if (this.room !== null && this.roomEpoch === epoch) {
+      await this.leaveRoom();
+    }
+  }
+
+  private attachRoomListeners(room: Room, epoch?: number): void {
+    const boundEpoch = epoch;
     this.room = room;
 
     room.onStateChange(() => {
       if (this.room !== room) return;
-      this.callbacks.onStateUpdate(this.extractSnapshot(room));
+      this.callbacks.onStateUpdate(this.extractSnapshot(room), boundEpoch);
     });
 
     room.onMessage('remote_fire', (msg: RemoteFireEvent) => {
+      if (this.room !== room) return;
       this.callbacks.onRemoteFire(msg);
     });
 
     room.onMessage('hit_confirm', (msg: NetworkHitConfirmEvent) => {
+      if (this.room !== room) return;
       this.callbacks.onHitConfirm(msg);
     });
 
     room.onMessage('player_damaged', (msg: NetworkDamagedEvent) => {
+      if (this.room !== room) return;
       this.callbacks.onPlayerDamaged(msg);
     });
 
     room.onMessage('player_respawn', (msg: { x: number; y: number; z: number; rotY: number }) => {
+      if (this.room !== room) return;
       this.callbacks.onPlayerRespawn(msg);
     });
 
     room.onMessage('kill_feed', (msg: NetworkKillFeedEvent) => {
+      if (this.room !== room) return;
       this.callbacks.onKillFeed(msg);
     });
 
     room.onMessage('team_ping', (msg: NetworkPingEvent) => {
+      if (this.room !== room) return;
       this.callbacks.onTeamPing?.(msg);
     });
 
     room.onMessage('chat', (msg: ChatMessage) => {
+      if (this.room !== room) return;
       if (!msg || typeof msg.text !== 'string') return;
       this.appendChatMessage(msg);
     });
 
     room.onMessage('system_notice', (msg: { message?: string }) => {
+      if (this.room !== room) return;
       if (msg?.message) {
-        this.callbacks.onSystemNotice(msg.message);
+        this.callbacks.onSystemNotice(msg.message, boundEpoch);
       }
     });
 
     room.onMessage('kicked', (msg: { reason?: string }) => {
+      if (this.room !== room) return;
       this.intentionalLeave = true;
       this.room = null;
-      this.callbacks.onDisconnected(msg?.reason || 'Removed from room by host.');
+      this.roomEpoch = undefined;
+      this.callbacks.onDisconnected(msg?.reason || 'Removed from room by host.', boundEpoch);
     });
 
     room.onLeave((code) => {
-      if (this.room === room) {
+      const wasActiveRoom = this.room === room;
+      if (wasActiveRoom) {
         this.room = null;
+        this.roomEpoch = undefined;
       }
-      if (!this.intentionalLeave) {
+      if (!this.intentionalLeave && wasActiveRoom) {
         const reason =
           code === 4001 ? 'Removed from room by host.' : 'Disconnected from multiplayer server.';
-        this.callbacks.onDisconnected(reason);
+        this.callbacks.onDisconnected(reason, boundEpoch);
       }
     });
   }

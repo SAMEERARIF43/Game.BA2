@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useEffect } from 'react';
 import { useMatchMachine } from './hooks/useMatchMachine';
 import { isOfflineMatchStatus } from './match/matchMachine';
 import { CustomMatchMenu } from './ui/CustomMatchMenu';
@@ -21,6 +22,21 @@ export default function App() {
 
   const isCustomMenuView = status === 'custom_menu' || status === 'mp_connecting';
   const isOfflineMatchView = isOfflineMatchStatus(status);
+
+  useEffect(() => {
+    let bodyState = 'title';
+    if (status === 'offline_ended' || status === 'mp_ended' || hud.match.phase === 'ended') {
+      bodyState = 'gameover';
+    } else if (
+      status === 'offline_paused' ||
+      (status === 'mp_playing' && hud.match.phase === 'paused')
+    ) {
+      bodyState = 'paused';
+    } else if (status === 'offline_playing' || status === 'mp_playing') {
+      bodyState = 'playing';
+    }
+    document.body.dataset.state = bodyState;
+  }, [hud.match.phase, status]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0b0e13]">
@@ -49,11 +65,13 @@ export default function App() {
           selectedCharacterId={hud.selectedCharacterId}
           selectedGunId={hud.equippedGunId}
           knifeCharmId={hud.knifeCharmId}
+          tacticalEquipmentId={hud.tacticalEquipmentId}
           settings={settings}
           xp={hud.xp}
           onSelectCharacter={actions.selectCharacter}
           onSelectGun={actions.selectGun}
           onSelectKnifeCharm={actions.selectKnifeCharm}
+          onSelectTacticalEquipment={actions.selectTacticalEquipment}
           onPreviewMap={actions.previewMap}
           onPreviewShowcase={actions.previewShowcase}
           onPlayOfflineTdm={actions.playOfflineTdm}
@@ -121,6 +139,7 @@ export default function App() {
             teamColors={settings.teamColors}
             onSelectGun={actions.selectGun}
             onSelectKnifeCharm={actions.selectKnifeCharm}
+            onSelectTacticalEquipment={actions.selectTacticalEquipment}
             onRespawn={actions.respawnPlayer}
             isCustomMatch
             chatMessages={derived.chatMessages}
@@ -144,6 +163,7 @@ export default function App() {
               onSelectCharacter={actions.selectCharacter}
               onSelectGun={actions.selectGun}
               onSelectKnifeCharm={actions.selectKnifeCharm}
+              onSelectTacticalEquipment={actions.selectTacticalEquipment}
               onUpdateSettings={actions.updateSettings}
               onResetSettings={actions.resetSettings}
             />
@@ -159,6 +179,9 @@ export default function App() {
               localTeam={hud.localTeam}
               isMultiplayer
               isHost={derived.isMultiplayerHost}
+              highlightReel={hud.highlightReel}
+              onStartHighlightReplay={actions.startHighlightReplay}
+              onStopHighlightReplay={actions.stopHighlightReplay}
               onPlayAgain={actions.restartMatch}
               onReturnToLobby={actions.returnToLobby}
               onReturnToMenu={() => {
@@ -179,6 +202,7 @@ export default function App() {
             teamColors={settings.teamColors}
             onSelectGun={actions.selectGun}
             onSelectKnifeCharm={actions.selectKnifeCharm}
+            onSelectTacticalEquipment={actions.selectTacticalEquipment}
             onRespawn={actions.respawnPlayer}
             isCustomMatch={derived.isCustomMatch}
             chatMessages={derived.chatMessages}
@@ -199,6 +223,7 @@ export default function App() {
               onSelectCharacter={actions.selectCharacter}
               onSelectGun={actions.selectGun}
               onSelectKnifeCharm={actions.selectKnifeCharm}
+              onSelectTacticalEquipment={actions.selectTacticalEquipment}
               onUpdateSettings={actions.updateSettings}
               onResetSettings={actions.resetSettings}
             />
@@ -212,6 +237,9 @@ export default function App() {
               sessionXpEarned={hud.sessionXpEarned}
               teamColors={settings.teamColors}
               localTeam={hud.localTeam}
+              highlightReel={hud.highlightReel}
+              onStartHighlightReplay={actions.startHighlightReplay}
+              onStopHighlightReplay={actions.stopHighlightReplay}
               onPlayAgain={actions.restartMatch}
               onReturnToLobby={lobbySnapshot?.isLocalSolo ? actions.returnToLobby : undefined}
               onReturnToMenu={actions.backToMenu}

@@ -104,7 +104,7 @@ export function createOperatorPalette(
   const gearMat = track(new PBRMaterial(`${prefix}_gear`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, gearMat, `${prefix}_gearTex`, 'tacticalFabric', {
-      size: 64,
+      size: 128,
       baseHex: '#202631',
       accentHex: '#13171e',
       uScale: 2,
@@ -116,7 +116,7 @@ export function createOperatorPalette(
   const plateMat = track(new PBRMaterial(`${prefix}_plate`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, plateMat, `${prefix}_plateTex`, 'kevlarPlate', {
-      size: 64,
+      size: 128,
       baseHex: '#2d3544',
       accentHex: '#1a2029',
       uScale: 2,
@@ -128,7 +128,7 @@ export function createOperatorPalette(
   const gunMat = track(new PBRMaterial(`${prefix}_gun`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, gunMat, `${prefix}_gunTex`, 'anodizedMetal', {
-      size: 64,
+      size: 128,
       baseHex: '#20252f',
       accentHex: '#13161c',
       uScale: 2,
@@ -142,7 +142,7 @@ export function createOperatorPalette(
   const gunLightMat = track(new PBRMaterial(`${prefix}_gunLight`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, gunLightMat, `${prefix}_gunLightTex`, 'brushedMetal', {
-      size: 64,
+      size: 128,
       baseHex: '#84909f',
       accentHex: '#535d6a',
       uScale: 2,
@@ -155,7 +155,7 @@ export function createOperatorPalette(
   const woodMat = track(new PBRMaterial(`${prefix}_wood`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, woodMat, `${prefix}_woodTex`, 'walnutWood', {
-      size: 64,
+      size: 128,
       baseHex: '#704123',
       accentHex: '#3f210e',
       uScale: 2,
@@ -167,7 +167,7 @@ export function createOperatorPalette(
   const odMat = track(new PBRMaterial(`${prefix}_od`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, odMat, `${prefix}_odTex`, 'tacticalFabric', {
-      size: 64,
+      size: 128,
       baseHex: '#374a38',
       accentHex: '#222f23',
       uScale: 2,
@@ -179,7 +179,7 @@ export function createOperatorPalette(
   const bladeMat = track(new PBRMaterial(`${prefix}_blade`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, bladeMat, `${prefix}_bladeTex`, 'brushedMetal', {
-      size: 64,
+      size: 128,
       baseHex: '#d2deea',
       accentHex: '#9ba8b8',
       uScale: 2,
@@ -214,7 +214,7 @@ export function createOperatorPalette(
   const hoodClothMat = track(new PBRMaterial(`${prefix}_hoodCloth`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, hoodClothMat, `${prefix}_hoodTex`, 'tacticalFabric', {
-      size: 64,
+      size: 128,
       baseHex: '#2b3930',
       accentHex: '#19221c',
       uScale: 2,
@@ -226,7 +226,7 @@ export function createOperatorPalette(
   const heavyArmorMat = track(new PBRMaterial(`${prefix}_heavyArmor`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, heavyArmorMat, `${prefix}_heavyTex`, 'kevlarPlate', {
-      size: 64,
+      size: 128,
       baseHex: '#333b48',
       accentHex: '#1d222b',
       uScale: 2,
@@ -239,7 +239,7 @@ export function createOperatorPalette(
   const shellAccentMat = track(new PBRMaterial(`${prefix}_shellAccent`, scene));
   trackTex(
     applyProceduralSurfaceToMaterial(scene, shellAccentMat, `${prefix}_shellTex`, 'anodizedMetal', {
-      size: 64,
+      size: 128,
       baseHex: '#cf4812',
       accentHex: '#8a2b07',
       metallicOverride: 0.5,
@@ -363,7 +363,7 @@ export function buildOperatorRig(
 
   const bodyMat = new PBRMaterial(`op_bodyMat_${id}`, scene);
   const bodyTex = applyProceduralSurfaceToMaterial(scene, bodyMat, `op_bodyTex_${id}`, 'tacticalFabric', {
-    size: 64,
+    size: 128,
     baseHex: isBlue ? '#224ab5' : '#aa2222',
     accentHex: isBlue ? '#132a6b' : '#631212',
     uScale: 2,
@@ -379,7 +379,7 @@ export function buildOperatorRig(
 
   const headMat = new PBRMaterial(`op_headMat_${id}`, scene);
   const headTex = applyProceduralSurfaceToMaterial(scene, headMat, `op_headTex_${id}`, 'kevlarPlate', {
-    size: 64,
+    size: 128,
     baseHex: isBlue ? '#2e6de4' : '#d63333',
     accentHex: isBlue ? '#1c4494' : '#8a1b1b',
     bumpLevel: 0.45,
@@ -544,6 +544,26 @@ export function buildOperatorRig(
       zone: 'body' as HitZone,
     };
   }
+
+  // Decorative shoulder plates and collar add silhouette depth without changing
+  // the authoritative body/head hitboxes used by combat validation.
+  for (const side of [-1, 1] as const) {
+    addDecorBox(
+      upperBodyPivot,
+      `op_shoulder_${side < 0 ? 'L' : 'R'}_${id}`,
+      { width: 0.18, height: 0.08, depth: 0.22 },
+      new Vector3(side * 0.31, 0.62, 0.02),
+      characterId === 'breacher' ? palette.heavyArmorMat : palette.plateMat,
+      new Vector3(0, side * 0.08, side * 0.12)
+    );
+  }
+  addDecorBox(
+    upperBodyPivot,
+    `op_collar_${id}`,
+    { width: 0.28, height: 0.065, depth: 0.22 },
+    new Vector3(0, 0.69, 0.02),
+    palette.plateMat
+  );
 
   // Archetype-Tuned Belt & Waist Rig
   const beltWidth =
@@ -1269,6 +1289,24 @@ export function buildOperatorRig(
         );
         charmRoots[charmKey] = chRoot;
       }
+    }
+
+    if (wId !== 'knife') {
+      const railLength = wId === 'sniper' ? 0.42 : wId === 'shotgun' ? 0.24 : 0.2;
+      addDecorBox(
+        wg,
+        `w_${id}_${wId}_topRail`,
+        { width: 0.05, height: 0.012, depth: railLength },
+        new Vector3(0, 0.078, 0.03),
+        palette.gunLightMat
+      );
+      addDecorBox(
+        wg,
+        `w_${id}_${wId}_statusLight`,
+        { width: 0.012, height: 0.012, depth: 0.032 },
+        new Vector3(0, 0.084, 0.18),
+        palette.beaconMat
+      );
     }
 
     return wg;

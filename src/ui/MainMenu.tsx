@@ -29,11 +29,15 @@ import {
   KNIFE_CHARMS,
   KNIFE_CHARM_IDS,
   KnifeCharmId,
+  TACTICAL_EQUIPMENT,
+  TACTICAL_EQUIPMENT_IDS,
+  TacticalEquipmentId,
   WEAPONS,
 } from '../game/types';
+import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
 import { MAP_LIST, MAP_REGISTRY } from '../maps/MapManager';
 import { MapPreview, MapPreviewMode, MapViewModeToggle } from './MapPreview';
-import { WeaponPreview } from './WeaponPreview';
+import { TacticalEquipmentPreview, WeaponPreview } from './WeaponPreview';
 import { MapId } from '../maps/types';
 import { getRankSummary } from '../settings/progressionStorage';
 import { DEFAULT_KEYBINDINGS, formatKeyCode } from '../settings/keybindings';
@@ -45,11 +49,13 @@ interface MainMenuProps {
   selectedCharacterId: CharacterId;
   selectedGunId: GunId;
   knifeCharmId: KnifeCharmId;
+  tacticalEquipmentId?: TacticalEquipmentId;
   settings: GameSettings;
   xp: number;
   onSelectCharacter: (id: CharacterId, equipSignatureGun?: boolean) => void;
   onSelectGun: (id: GunId) => void;
   onSelectKnifeCharm: (id: KnifeCharmId) => void;
+  onSelectTacticalEquipment?: (id: TacticalEquipmentId) => void;
   onPreviewMap?: (id: MapId) => void;
   onPreviewShowcase?: (focus: 'gun' | 'knife', offsetX?: number) => void;
   onPlayOfflineTdm: () => void;
@@ -66,11 +72,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   selectedCharacterId,
   selectedGunId,
   knifeCharmId,
+  tacticalEquipmentId,
   settings,
   xp,
   onSelectCharacter,
   onSelectGun,
   onSelectKnifeCharm,
+  onSelectTacticalEquipment,
   onPreviewMap,
   onPreviewShowcase,
   onPlayOfflineTdm,
@@ -82,17 +90,42 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [activeTab, setActiveTab] = useState<MenuTab>('play');
   const [showcaseFocus, setShowcaseFocus] = useState<'gun' | 'knife'>('gun');
   const [mapViewMode, setMapViewMode] = useState<MapPreviewMode>('scenic');
+  const [hoveredTacticalId, setHoveredTacticalId] = useState<TacticalEquipmentId | null>(null);
 
   useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
       if (event.code === 'Escape' && activeTab !== 'play') {
         event.preventDefault();
         setActiveTab('play');
+        return;
+      }
+      if (
+        activeTab === 'play' &&
+        (event.code === 'Enter' || event.code === 'Space') &&
+        !event.repeat &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          tag === 'BUTTON' ||
+          tag === 'A' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        event.preventDefault();
+        onPlayOfflineTdm();
       }
     };
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
-  }, [activeTab]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, onPlayOfflineTdm]);
 
   useEffect(() => {
     if (!onPreviewShowcase) return;
@@ -109,6 +142,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const selectedCharacter = CHARACTERS[selectedCharacterId];
   const selectedGun = WEAPONS[selectedGunId];
   const selectedCharm = KNIFE_CHARMS[knifeCharmId];
+  const activeTacticalId = normalizeTacticalEquipmentId(
+    tacticalEquipmentId ?? settings.tacticalEquipmentId
+  );
+  const selectedTactical = TACTICAL_EQUIPMENT[activeTacticalId];
+  const inspectedTactical = TACTICAL_EQUIPMENT[hoveredTacticalId ?? activeTacticalId];
+  const kb = settings.keybindings ?? DEFAULT_KEYBINDINGS;
+  const handleSelectTactical = (id: TacticalEquipmentId) => {
+    if (onSelectTacticalEquipment) {
+      onSelectTacticalEquipment(id);
+    } else {
+      onUpdateSettings({
+        ...settings,
+        tacticalEquipmentId: id,
+      });
+    }
+  };
   const selectedMode: GameMode = normalizeGameMode(settings.selectedGameMode, 'tdm');
   const selectedModeMeta = GAME_MODE_META[selectedMode];
   const rank = getRankSummary(xp);
@@ -132,9 +181,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       }}
     >
       {/* Deadshot-Inspired Top Bar Navigation */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/12 bg-[#070b11]/85 px-2 backdrop-blur-md sm:gap-4 sm:px-6">
-        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-          <div className="grid h-7 w-7 shrink-0 place-items-center border border-amber-400/50 bg-amber-500/15 text-amber-400 sm:h-8 sm:w-8">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-white/12 bg-[#070b11]/94 px-3.5 py-2 sm:h-14 sm:flex-nowrap sm:px-6 sm:py-0">
+        <div className="flex shrink-0 items-center gap-2.5 sm:min-w-0 sm:gap-3">
+          <div className="grid h-8 w-8 shrink-0 place-items-center border border-amber-400/50 bg-amber-500/15 text-amber-400">
             <Crosshair className="h-4 w-4" />
           </div>
           <div className="min-w-0">
@@ -147,7 +196,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         </div>
 
-        <nav className="flex h-full min-w-0 flex-1 items-center justify-end gap-0.5 overflow-x-auto sm:gap-2" aria-label="Main Menu Navigation">
+        <nav className="order-3 mt-2 flex w-full items-center gap-1 overflow-x-auto border-t border-white/10 pt-1.5 sm:order-none sm:mt-0 sm:h-full sm:w-auto sm:gap-2 sm:border-t-0 sm:pt-0" aria-label="Main Menu Navigation">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -156,7 +205,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2 font-display text-[11px] font-bold tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:px-4 sm:text-xs ${
+                className={`relative flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 font-display text-xs font-bold tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:h-full sm:px-4 sm:py-0 ${
                   active
                     ? 'text-amber-400'
                     : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
@@ -201,14 +250,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       </header>
 
       {/* Main Content Stage */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3.5 sm:p-5 lg:p-6">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 pb-6 sm:p-5 lg:p-6">
         {activeTab === 'play' && (
-          <div className="flex min-h-0 flex-1 flex-col justify-between gap-4">
+          <div className="flex min-h-0 flex-1 flex-col justify-between gap-3 sm:gap-4">
             {/* Upper Side Panels Leaving Center Stage Open for the Live 3D Operator */}
-            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5 lg:overflow-visible lg:pr-0">
+              <div className="flex flex-col justify-between gap-3 sm:gap-4 lg:flex-row lg:items-start">
               {/* Top-Left: Operator Identity, Current Theater & Build 12 Roster Summary */}
               <div className="flex w-full flex-col gap-3 lg:w-76">
-                <section className="border border-white/15 bg-[#0b1017]/82 p-3.5 backdrop-blur-md">
+                <section className="border border-white/15 bg-[#0b1017]/92 p-3.5">
                   <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                     <span className="font-mono-tabular text-[10px] font-semibold tracking-widest text-slate-400">
                       OPERATOR PROFILE
@@ -278,7 +328,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <span>Rules</span>
                     <span className="text-slate-200">
                       {selectedMode === 'ffa'
-                        ? `${settings.botsPerTeam * 2 + 1} Combatants · 20 Kills`
+                        ? `${Math.min(12, Math.max(2, settings.botsPerTeam * 2))} Combatants · 20 Kills`
                         : selectedMode === 'bomb'
                           ? `${settings.botsPerTeam}v${settings.botsPerTeam} · First to 5 Rnds`
                           : `${settings.botsPerTeam}v${settings.botsPerTeam} · ${settings.killLimit} Kills`}
@@ -324,7 +374,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </section>
 
                 {/* Compact Patch Notes / Updates Panel */}
-                <section className="hidden border border-white/12 bg-[#0b1017]/78 p-3.5 backdrop-blur-md lg:block">
+                <section className="hidden border border-white/12 bg-[#0b1017]/90 p-3.5 lg:block">
                   <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
                     <span className="font-mono-tabular text-[10px] font-bold tracking-widest text-amber-400">
                       LATEST UPDATE
@@ -352,7 +402,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
               {/* Top-Right: 4-Character Quick Selector + Active Loadout Shortcut */}
               <div className="flex w-full flex-col gap-3 lg:w-80">
-                <section className="border border-white/15 bg-[#0b1017]/82 p-3.5 backdrop-blur-md">
+                <section className="border border-white/15 bg-[#0b1017]/92 p-3.5">
                   <div className="flex items-center justify-between border-b border-white/10 pb-2">
                     <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] font-semibold tracking-widest text-slate-400">
                       <UserCheck className="h-3 w-3 text-amber-400" />
@@ -479,24 +529,89 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </div>
                   </div>
 
+                  {/* Slot 3 Tactical Equipment Summary + Quick Picker */}
+                  <div className="mt-2 border border-sky-400/25 bg-sky-950/20 p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono-tabular text-[10px] font-bold text-sky-300">
+                        SLOT 03 · TACTICAL EQUIPMENT [{formatKeyCode(kb.useTactical)}]
+                      </span>
+                      <span className="font-mono-tabular text-[10px] text-slate-300">
+                        ×{selectedTactical.chargesPerSpawn}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <div className="shrink-0 border border-white/10 bg-slate-950/65 px-1.5 py-0.5">
+                        <TacticalEquipmentPreview
+                          equipmentId={activeTacticalId}
+                          className="h-7 w-12"
+                        />
+                      </div>
+                      <div className="grid min-w-0 flex-1 grid-cols-4 gap-1">
+                        {TACTICAL_EQUIPMENT_IDS.map((tacId) => {
+                          const tac = TACTICAL_EQUIPMENT[tacId];
+                          const active = activeTacticalId === tacId;
+                          return (
+                            <button
+                              key={tacId}
+                              type="button"
+                              aria-pressed={active}
+                              title={`${tac.name}: ${tac.tooltip}`}
+                              onMouseEnter={() => setHoveredTacticalId(tacId)}
+                              onMouseLeave={() => setHoveredTacticalId(null)}
+                              onFocus={() => setHoveredTacticalId(tacId)}
+                              onBlur={() => setHoveredTacticalId(null)}
+                              onClick={() => handleSelectTactical(tacId)}
+                              className={`cursor-pointer truncate border px-1 py-1.5 font-mono-tabular text-[9px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                                active
+                                  ? 'border-sky-400 bg-sky-400/20 text-sky-200'
+                                  : 'border-white/10 bg-black/45 text-slate-300 hover:border-white/25 hover:text-white'
+                              }`}
+                            >
+                              {tac.shortName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div
+                      data-tactical-tooltip={inspectedTactical.id}
+                      className="mt-2 border border-white/10 bg-black/45 px-2 py-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[9px] text-sky-300">
+                        <span className="truncate font-semibold">{inspectedTactical.name}</span>
+                        <span className="shrink-0 text-slate-300">
+                          {inspectedTactical.radiusMeters}m ·{' '}
+                          {inspectedTactical.id === 'frag_grenade'
+                            ? `${inspectedTactical.fuseSec}s FUSE`
+                            : `${inspectedTactical.durationSec}s DUR`}{' '}
+                          · {inspectedTactical.cooldownSec}s CD
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[10px] leading-snug text-slate-300">
+                        {inspectedTactical.tooltip}
+                      </p>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => setActiveTab('loadout')}
                     className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-2 border border-white/15 bg-white/[0.06] py-2 font-display text-xs font-bold tracking-wider text-white transition-colors hover:border-amber-400/60 hover:bg-white/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     <Swords className="h-3.5 w-3.5 text-amber-400" />
-                    CUSTOMIZE OPERATOR & GUN
+                    CUSTOMIZE LOADOUT
                   </button>
                 </section>
               </div>
+              </div>
             </div>
 
-            {/* Bottom-Center Dominant Play CTA Dock */}
-            <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-2 sm:flex-row sm:items-stretch sm:justify-center sm:gap-3">
+            {/* Bottom-Center Dominant Play CTA Dock (always visible above fold on mobile) */}
+            <div className="mx-auto grid w-full max-w-3xl shrink-0 grid-cols-2 gap-2 border-t border-white/10 bg-[#070b11]/88 pt-2.5 sm:flex sm:flex-row sm:items-stretch sm:justify-center sm:gap-3 sm:border-t-0 sm:bg-transparent sm:pt-0">
               <button
                 type="button"
                 onClick={onOpenCustomMatch}
-                className="flex cursor-pointer items-center justify-center gap-2.5 border border-blue-400/45 bg-[#0b1322]/90 px-5 py-3 font-display text-xs font-bold tracking-wider text-blue-100 backdrop-blur-md transition-colors hover:border-blue-400 hover:bg-blue-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 whitespace-nowrap sm:min-w-[180px]"
+                className="order-2 flex cursor-pointer items-center justify-center gap-2 border border-blue-400/45 bg-[#0b1322]/94 px-3 py-2.5 font-display text-xs font-bold tracking-wider text-blue-100 transition-colors hover:border-blue-400 hover:bg-blue-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 whitespace-nowrap sm:order-1 sm:min-w-[180px] sm:px-5 sm:py-3"
               >
                 <Users className="h-4 w-4 text-blue-300" />
                 <span>MULTIPLAYER</span>
@@ -504,8 +619,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
               <button
                 type="button"
+                data-start="true"
                 onClick={onPlayOfflineTdm}
-                className="flex cursor-pointer items-center justify-center gap-3 border border-amber-300 bg-amber-500 px-8 py-3.5 font-display text-base font-bold tracking-widest text-slate-950 shadow-xl shadow-amber-950/35 transition-colors hover:bg-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 whitespace-nowrap sm:min-w-[260px]"
+                className="col-span-2 order-1 flex cursor-pointer items-center justify-center gap-2.5 border border-amber-300 bg-amber-500 px-5 py-3 font-display text-sm font-bold tracking-widest text-slate-950 shadow-xl shadow-amber-950/35 transition-colors hover:bg-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 whitespace-nowrap sm:order-2 sm:min-w-[260px] sm:px-8 sm:py-3.5 sm:text-base"
               >
                 <Crosshair className="h-5 w-5" />
                 <span>PLAY · SOLO BOTS ({selectedModeMeta.shortLabel})</span>
@@ -514,7 +630,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               <button
                 type="button"
                 onClick={onOpenMapSelect}
-                className="flex cursor-pointer items-center justify-center gap-2.5 border border-white/20 bg-[#0b1017]/90 px-5 py-3 font-display text-xs font-bold tracking-wider text-white backdrop-blur-md transition-colors hover:border-amber-400/60 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap sm:min-w-[180px]"
+                className="order-3 flex cursor-pointer items-center justify-center gap-2 border border-white/20 bg-[#0b1017]/94 px-3 py-2.5 font-display text-xs font-bold tracking-wider text-white transition-colors hover:border-amber-400/60 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap sm:min-w-[180px] sm:px-5 sm:py-3"
               >
                 <Compass className="h-4 w-4 text-amber-400" />
                 <span>THEATERS</span>
@@ -525,14 +641,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
         {activeTab === 'loadout' && (
           <div className="flex min-h-0 flex-1 items-start">
-            <div className="flex max-h-full w-full max-w-[620px] flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/90 p-5 backdrop-blur-md">
+            <div className="flex max-h-full w-full max-w-[620px] flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-5">
               <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
                 <div>
                   <div className="font-mono-tabular text-[10px] font-bold tracking-widest text-amber-400">
                     ARMORY · PRE-SPAWN LOADOUT
                   </div>
                   <h2 className="mt-0.5 font-display text-xl font-bold text-white">
-                    Select Operator, Gun & Knife Charm
+                    Select Operator, Gun, Tactical &amp; Charm
                   </h2>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -747,6 +863,82 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </div>
               </div>
 
+              {/* Slot 03 Tactical Equipment Armory Selector */}
+              <div className="mt-4">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-display font-semibold text-white">
+                    Tactical Equipment (Slot 03)
+                  </span>
+                  <span className="font-mono-tabular text-[10px] text-sky-300">
+                    DEPLOY WITH [{formatKeyCode(kb.useTactical)}]
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {TACTICAL_EQUIPMENT_IDS.map((tacId) => {
+                    const tac = TACTICAL_EQUIPMENT[tacId];
+                    const selected = activeTacticalId === tacId;
+                    return (
+                      <button
+                        key={tacId}
+                        type="button"
+                        aria-pressed={selected}
+                        title={`${tac.name}: ${tac.tooltip}`}
+                        onClick={() => handleSelectTactical(tacId)}
+                        className={`min-w-0 cursor-pointer border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                          selected
+                            ? 'border-sky-400/90 bg-sky-400/14 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.18)]'
+                            : 'border-white/10 bg-black/40 hover:border-white/25 hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="truncate font-mono-tabular text-[10px] font-semibold"
+                            style={{ color: tac.accentHex }}
+                          >
+                            {tac.category.toUpperCase()} · ×{tac.chargesPerSpawn}
+                          </span>
+                          {selected && (
+                            <span className="font-mono-tabular text-[9px] font-bold tracking-wider text-sky-300">
+                              EQUIPPED
+                            </span>
+                          )}
+                        </div>
+                        <div className="my-2 border border-white/[0.06] bg-slate-950/65 px-2 py-1">
+                          <TacticalEquipmentPreview
+                            equipmentId={tacId}
+                            className="h-11 w-full"
+                          />
+                        </div>
+                        <div className="truncate font-display text-sm font-bold text-white">
+                          {tac.name}
+                        </div>
+                        <p className="mt-1 text-[10px] leading-snug text-slate-300">
+                          {tac.tooltip}
+                        </p>
+                        <div className="mt-2 grid grid-cols-3 gap-1 border-t border-white/10 pt-2 font-mono-tabular text-[9px]">
+                          <div className="border border-white/10 bg-black/45 px-1.5 py-1">
+                            <div className="text-slate-400">RADIUS</div>
+                            <div className="font-bold text-white">{tac.radiusMeters}m</div>
+                          </div>
+                          <div className="border border-white/10 bg-black/45 px-1.5 py-1">
+                            <div className="text-slate-400">
+                              {tacId === 'frag_grenade' ? 'FUSE' : 'DURATION'}
+                            </div>
+                            <div className="font-bold text-white">
+                              {tacId === 'frag_grenade' ? `${tac.fuseSec}s` : `${tac.durationSec}s`}
+                            </div>
+                          </div>
+                          <div className="border border-white/10 bg-black/45 px-1.5 py-1">
+                            <div className="text-slate-400">COOLDOWN</div>
+                            <div className="font-bold text-white">{tac.cooldownSec}s</div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
                 <span className="text-[11px] text-slate-400">
                   Gun switches lock while alive and unlock on death or pre-spawn.
@@ -765,7 +957,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
         {activeTab === 'maps' && (
           <div className="flex min-h-0 flex-1 items-start">
-            <div className="flex max-h-full w-full max-w-3xl flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/92 p-4 backdrop-blur-md sm:p-5">
+            <div className="flex max-h-full w-full max-w-3xl flex-col overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-4 backdrop-blur-md sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
                 <div>
                   <div className="font-mono-tabular text-[10px] font-bold tracking-widest text-amber-400">
@@ -866,7 +1058,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
         {activeTab === 'settings' && (
           <div className="flex min-h-0 flex-1 items-start">
-            <div className="max-h-full w-full max-w-2xl overflow-y-auto border border-white/15 bg-[#0b1017]/92 p-5 backdrop-blur-md">
+            <div className="max-h-full w-full max-w-2xl overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-5">
               <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3">
                 <h2 className="font-display text-xl font-bold text-white">Settings</h2>
                 <button
@@ -888,7 +1080,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
         {activeTab === 'howto' && (
           <div className="flex min-h-0 flex-1 items-start">
-            <div className="max-h-full w-full max-w-2xl overflow-y-auto border border-white/15 bg-[#0b1017]/92 p-5 backdrop-blur-md">
+            <div className="max-h-full w-full max-w-2xl overflow-y-auto border border-white/15 bg-[#0b1017]/95 p-5">
               <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3">
                 <h2 className="font-display text-xl font-bold text-white">Combat Controls</h2>
                 <button
@@ -902,7 +1094,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
               <div className="space-y-4 text-xs text-slate-300">
                 <p className="leading-relaxed">
-                  Choose 1 of 4 distinct operator archetypes (Assault, Vanguard, Breacher, Marksman) paired with their signature firearm or any of the 5 guns (Slot 1), plus your K-Bar Combat Knife (Slot 2) with a custom 3D charm. Guns lock while alive and swap before spawn or on death; your Knife stays ready at all times via [2] or quick-melee [V / F].
+                  Choose 1 of 4 distinct operator archetypes (Assault, Vanguard, Breacher, Marksman) paired with their signature firearm or any of the 5 guns (Slot 1), your K-Bar Combat Knife (Slot 2) with a custom 3D charm, and Tactical Equipment (Slot 3: Smoke Grenade, Flashbang, Frag Grenade, or Stun Grenade). Guns and tactical gear lock while alive and swap before spawn or on death; your Knife stays ready at all times via [2] or quick-melee [V / F].
                 </p>
 
                 {(() => {
@@ -960,6 +1152,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         </span>
                       </div>
                       <div className="flex justify-between">
+                        <span className="text-slate-400">Tactical Equipment</span>
+                        <span className="font-mono-tabular text-sky-300">
+                          {formatKeyCode(kb.useTactical)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
                         <span className="text-slate-400">Sniper Optic Zoom</span>
                         <span className="font-mono-tabular text-amber-300">
                           {formatKeyCode(kb.cycleOptic)} (4X/6X/8X)
@@ -986,6 +1184,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      <div
+        data-testid="menu-version-label"
+        className="pointer-events-none fixed bottom-1.5 right-3 z-10 select-none font-mono-tabular text-[10px] tracking-widest text-slate-400/75 sm:bottom-2.5 sm:right-4"
+      >
+        v1.0.0
       </div>
     </div>
   );

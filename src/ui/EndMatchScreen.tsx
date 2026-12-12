@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { Award, LogOut, RotateCcw, Trophy, Zap, Crosshair, Shield, Flame } from 'lucide-react';
-import { MatchSnapshot, TeamColorsConfig } from '../game/types';
+import React, { useEffect, useState } from 'react';
+import { Award, LogOut, RotateCcw, Trophy, Zap, Crosshair, Shield, Flame, Film, Play, X } from 'lucide-react';
+import { HighlightReelState, MatchSnapshot, TeamColorsConfig } from '../game/types';
 import { TeamId } from '../maps/types';
-import { selectMatchMvp } from '../match/matchMachine';
+import { calculateCombatScore, selectMatchMvp } from '../match/matchMachine';
 import { getRankSummary } from '../settings/progressionStorage';
 import { resolveSideColors } from '../settings/teamColorsConfig';
 import { ScoreboardOverlay, formatMatchTime } from './ScoreboardOverlay';
@@ -21,6 +21,9 @@ interface EndMatchScreenProps {
   localTeam?: TeamId;
   isMultiplayer?: boolean;
   isHost?: boolean;
+  highlightReel?: HighlightReelState;
+  onStartHighlightReplay?: (mvpId?: string) => void;
+  onStopHighlightReplay?: () => void;
   onPlayAgain: () => void;
   onReturnToLobby?: () => void;
   onReturnToMenu: () => void;
@@ -35,6 +38,9 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
   localTeam = 'blue',
   isMultiplayer = false,
   isHost = false,
+  highlightReel,
+  onStartHighlightReplay,
+  onStopHighlightReplay,
   onPlayAgain,
   onReturnToLobby,
   onReturnToMenu,
@@ -42,15 +48,48 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'scoreboard' | 'highlights'>('scoreboard');
   const sideColors = resolveSideColors(teamColors, localTeam, match.mode ?? 'tdm');
 
-  const headline =
-    match.winner === 'blue'
-      ? 'Victory — Blue Task Force'
+  const isPlayingHighlight = Boolean(highlightReel?.isPlaying && highlightReel.clip);
+
+  useEffect(() => {
+    if (!isPlayingHighlight || !onStopHighlightReplay) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        onStopHighlightReplay();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isPlayingHighlight, onStopHighlightReplay]);
+
+  const matchMode = match.mode ?? 'tdm';
+  const isFfa = matchMode === 'ffa';
+  const isBomb = matchMode === 'bomb';
+  const localParticipantId = match.participants.find((p) => p.isPlayer)?.id ?? null;
+
+  const headline = isFfa
+    ? match.winnerParticipantId
+      ? match.winnerParticipantId === localParticipantId
+        ? 'Victory — Free-For-All Champion'
+        : `Match Complete — ${match.winnerName || 'Opponent'} Wins`
+      : 'Draw Match'
+    : match.winner === 'blue'
+      ? isBomb
+        ? 'Victory — Attackers'
+        : 'Victory — Blue Task Force'
       : match.winner === 'red'
-        ? 'Defeat — Red Opposition'
+        ? isBomb
+          ? 'Defeat — Defenders'
+          : 'Defeat — Red Opposition'
         : 'Draw Match';
 
-  const headlineColor =
-    match.winner === 'blue'
+  const headlineColor = isFfa
+    ? match.winnerParticipantId === localParticipantId
+      ? 'text-amber-300'
+      : match.winnerParticipantId
+        ? 'text-red-400'
+        : 'text-amber-400'
+    : match.winner === 'blue'
       ? 'text-blue-400'
       : match.winner === 'red'
         ? 'text-red-400'
@@ -65,16 +104,25 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
   const blueDeaths = blueParticipants.reduce((sum, p) => sum + p.deaths, 0);
   const redKills = redParticipants.reduce((sum, p) => sum + p.kills, 0);
   const redDeaths = redParticipants.reduce((sum, p) => sum + p.deaths, 0);
-  const matchDuration = formatMatchTime(Math.max(1, 300 - match.timeRemainingSec));
+  const elapsedSec =
+    match.elapsedSec ?? Math.max(1, (match.timeLimitSec ?? 300) - match.timeRemainingSec);
+  const matchDuration = formatMatchTime(Math.max(1, Math.round(elapsedSec)));
 
   // Compute Accolades across participants
   const participantsWithStats = match.participants.map((p) => {
     const kills = p.isPlayer ? playerStats.kills : p.kills;
     const deaths = p.isPlayer ? playerStats.deaths : p.deaths;
     const headshots = p.isPlayer ? playerStats.headshots : Math.min(kills, Math.round(kills * 0.4));
-    const accuracy = p.isPlayer ? playerStats.accuracyPct : (70 + (p.id.charCodeAt(p.id.length - 1) % 25));
-    return { ...p, kills, deaths, headshots, accuracy };
+    const accuracy = p.isPlayer
+      ? playerStats.accuracyPct
+      : 22 + (p.id.charCodeAt(p.id.length - 1) % 27);
+    const combatScore = calculateCombatScore(kills, headshots, accuracy);
+    return { ...p, kills, deaths, headshots, accuracy, combatScore };
   });
+
+  const ffaLeaderboard = [...participantsWithStats].sort(
+    (a, b) => b.kills - a.kills || a.deaths - b.deaths || b.combatScore - a.combatScore
+  );
 
   const sharpshooter = [...participantsWithStats].sort((a, b) => b.accuracy - a.accuracy)[0];
   const mostResilient = [...participantsWithStats].sort((a, b) => a.deaths - b.deaths || b.kills - a.kills)[0];
@@ -94,19 +142,110 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
   }
 
   const mvpTeamLabel = mvp
-    ? mvp.team === 'blue'
-      ? 'Blue Task Force'
-      : 'Red Opposition'
+    ? isFfa
+      ? 'Free-For-All'
+      : mvp.team === 'blue'
+        ? isBomb
+          ? 'Attackers'
+          : 'Blue Task Force'
+        : isBomb
+          ? 'Defenders'
+          : 'Red Opposition'
     : null;
   const mvpTeamColor = mvp
-    ? mvp.team === 'blue'
-      ? 'text-blue-300'
-      : 'text-red-300'
+    ? isFfa
+      ? 'text-amber-300'
+      : mvp.team === 'blue'
+        ? 'text-blue-300'
+        : 'text-red-300'
     : 'text-slate-300';
   const mvpRoleLabel = mvp ? (mvp.isPlayer ? 'You' : mvp.isBot ? 'Bot' : 'Operator') : null;
+  const highlightClip = highlightReel?.clip ?? null;
+  const canLaunchHighlight = Boolean(highlightReel?.available && highlightClip && onStartHighlightReplay);
+
+  if (isPlayingHighlight && highlightReel && highlightClip) {
+    const progressPct = Math.round(Math.max(0, Math.min(1, highlightReel.progress)) * 100);
+    const killerColor = highlightClip.killerTeam === 'blue' ? sideColors.blueHex : sideColors.redHex;
+    const victimColor = highlightClip.victimTeam === 'blue' ? sideColors.blueHex : sideColors.redHex;
+
+    return (
+      <div
+        data-highlight-replay-active="true"
+        className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between bg-transparent"
+      >
+        {/* Top Letterbox Bar — Leaves 3D Babylon.js Canvas Center Completely Unobstructed */}
+        <header className="pointer-events-auto flex flex-wrap items-center justify-between gap-3 border-b border-amber-400/40 bg-black/88 px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="h-2.5 w-2.5 animate-pulse bg-amber-400" />
+            <Film className="h-4 w-4 text-amber-400" />
+            <span className="font-display text-xs font-bold tracking-widest text-amber-300 sm:text-sm">
+              HIGHLIGHT REEL · MVP FINAL KILL
+            </span>
+            <span className="border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-amber-200">
+              {highlightReel.timeScale.toFixed(2)}x SLOW-MOTION
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <div className="hidden items-center gap-2 font-mono-tabular text-[11px] text-slate-300 sm:flex">
+              <span className="border border-white/15 bg-white/5 px-2 py-0.5 text-amber-300 uppercase">
+                {highlightClip.weaponName}
+              </span>
+              {highlightClip.headshot && (
+                <span className="border border-amber-400/45 bg-amber-400/15 px-1.5 py-0.5 font-bold text-amber-300">
+                  HEADSHOT
+                </span>
+              )}
+              <span>{highlightClip.distanceMeters}m</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onStopHighlightReplay?.()}
+              className="inline-flex cursor-pointer items-center gap-1.5 border border-white/25 bg-white/10 px-3 py-1.5 font-display text-xs font-bold tracking-wider text-white transition-colors hover:border-amber-400 hover:bg-amber-500 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+            >
+              <X className="h-3.5 w-3.5" />
+              EXIT REPLAY
+            </button>
+          </div>
+        </header>
+
+        {/* Bottom Letterbox Bar */}
+        <footer className="pointer-events-auto border-t border-white/15 bg-black/88 px-4 py-3 sm:px-6">
+          <div className="mx-auto max-w-4xl space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-display text-sm font-bold" style={{ color: killerColor }}>
+                  {highlightClip.killerName}
+                </span>
+                <span className="text-slate-400">eliminated</span>
+                <span className="font-display text-sm font-bold" style={{ color: victimColor }}>
+                  {highlightClip.victimName}
+                </span>
+                <span className="font-mono-tabular text-[11px] text-slate-400">
+                  · {highlightClip.weaponName} · {highlightClip.distanceMeters}m
+                </span>
+              </div>
+
+              <div className="font-mono-tabular text-xs font-bold text-amber-300">
+                {highlightReel.elapsedSec.toFixed(1)}s / {highlightReel.durationSec.toFixed(1)}s
+              </div>
+            </div>
+
+            <div className="h-1.5 w-full overflow-hidden border border-amber-400/35 bg-black/70">
+              <div
+                className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-sky-400 transition-[width] duration-75"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        </footer>
+      </div>
+    );
+  }
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-md sm:p-6">
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[#06090e]/90 p-3 sm:p-6">
       <div className="my-auto w-full max-w-4xl space-y-3 sm:space-y-5">
         <div className="flex flex-col items-start justify-between gap-5 border border-slate-400/20 bg-[#0e131b]/95 p-4 shadow-xl shadow-black/30 sm:flex-row sm:items-center sm:p-6">
           <div className="min-w-0">
@@ -169,6 +308,63 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
 
         {activeTab === 'highlights' ? (
           <div className="space-y-4">
+            {/* MVP Final Kill Highlight Reel Card */}
+            <div className="border border-sky-400/40 bg-gradient-to-r from-sky-500/12 via-[#0e131b] to-black p-4 shadow-xl sm:p-5">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div className="flex items-start gap-3">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center border border-sky-400/50 bg-sky-500/20 text-sky-300">
+                    <Film className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[10px] font-bold tracking-widest text-sky-300">
+                      <span>HIGHLIGHT REEL · 5.0S SLOW-MOTION</span>
+                      <span>·</span>
+                      <span className="text-amber-300">BABYLON 3D SCENE REPLAY</span>
+                    </div>
+                    {highlightClip ? (
+                      <>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 font-display text-lg font-bold text-white">
+                          <span className={highlightClip.killerTeam === 'blue' ? 'text-blue-300' : 'text-red-300'}>
+                            {highlightClip.killerName}
+                          </span>
+                          <span className="text-xs font-normal text-slate-400">eliminated</span>
+                          <span className={highlightClip.victimTeam === 'blue' ? 'text-blue-300' : 'text-red-300'}>
+                            {highlightClip.victimName}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-tabular text-[11px] text-slate-300">
+                          <span className="text-amber-300">{highlightClip.weaponName}</span>
+                          <span>·</span>
+                          <span>{highlightClip.distanceMeters}m</span>
+                          {highlightClip.headshot && (
+                            <span className="border border-amber-400/45 bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                              HEADSHOT
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="mt-1 text-xs text-slate-400">
+                        No MVP final kill clip was recorded during this match.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {highlightClip && onStartHighlightReplay && (
+                  <button
+                    type="button"
+                    disabled={!canLaunchHighlight}
+                    onClick={() => onStartHighlightReplay(mvp?.id)}
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border border-sky-300 bg-sky-500 px-4 py-2.5 font-display text-xs font-bold tracking-wider text-slate-950 transition-colors hover:bg-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 whitespace-nowrap"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {highlightReel?.finished ? 'REPLAY HIGHLIGHT REEL' : 'WATCH HIGHLIGHT REEL'}
+                  </button>
+                )}
+              </div>
+            </div>
+
             {topKiller ? (
               <div className="border border-amber-400/50 bg-gradient-to-r from-amber-500/15 via-[#0e131b] to-black p-5 shadow-xl">
                 <div className="flex items-center gap-3.5">
@@ -179,8 +375,16 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
                     <div className="flex items-center gap-2 text-[10px] font-display font-bold tracking-widest text-amber-300">
                       <span>MOST FREQUENT KILLER OF THE GAME</span>
                       <span className="text-slate-500">·</span>
-                      <span className={topKiller.team === 'blue' ? 'text-blue-300' : 'text-red-300'}>
-                        {topKiller.team === 'blue' ? 'Blue Task Force' : 'Red Opposition'}
+                      <span className={isFfa ? 'text-amber-300' : topKiller.team === 'blue' ? 'text-blue-300' : 'text-red-300'}>
+                        {isFfa
+                          ? 'Free-For-All'
+                          : topKiller.team === 'blue'
+                            ? isBomb
+                              ? 'Attackers'
+                              : 'Blue Task Force'
+                            : isBomb
+                              ? 'Defenders'
+                              : 'Red Opposition'}
                       </span>
                     </div>
                     <div className="mt-0.5 truncate font-display text-2xl font-bold text-white">
@@ -306,6 +510,33 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {canLaunchHighlight && highlightClip && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                      <Film className="h-3.5 w-3.5 text-sky-400" />
+                      <span className="font-mono-tabular text-[10px] font-bold tracking-wider text-sky-300">
+                        FINAL KILL
+                      </span>
+                      <span>
+                        <strong className="text-white">{highlightClip.killerName}</strong> →{' '}
+                        <strong className="text-slate-200">{highlightClip.victimName}</strong>
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-amber-300">
+                        ({highlightClip.weaponName} · {highlightClip.distanceMeters}m
+                        {highlightClip.headshot ? ' · HEADSHOT' : ''})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onStartHighlightReplay?.(mvp.id)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 border border-sky-400/60 bg-sky-500/20 px-3 py-1.5 font-display text-xs font-bold tracking-wider text-sky-200 transition-colors hover:bg-sky-400 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 whitespace-nowrap"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {highlightReel?.finished ? 'REPLAY 5S HIGHLIGHT REEL' : 'HIGHLIGHT REEL (5S SLOW-MO)'}
+                    </button>
+                  </div>
+                )}
               </section>
             )}
 
@@ -376,45 +607,92 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
                   DURATION {matchDuration}
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="border border-blue-400/20 bg-blue-500/5 px-4 py-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-display text-xs font-bold text-blue-400" style={{ color: sideColors.blueHex }}>
-                      Blue Task Force
-                    </span>
-                    <span className="font-mono-tabular text-base font-bold text-white">{match.blueScore} PTS</span>
-                  </div>
-                  <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-slate-400 text-[10px]">Total Kills:</span>{' '}
-                      <span className="font-mono-tabular font-semibold text-white">{blueKills}</span>
+              {isFfa ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {ffaLeaderboard.slice(0, 2).map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className={`border px-4 py-3 ${
+                        idx === 0
+                          ? 'border-amber-400/35 bg-amber-500/8'
+                          : 'border-white/15 bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={`font-display text-xs font-bold ${
+                            idx === 0 ? 'text-amber-300' : 'text-slate-300'
+                          }`}
+                        >
+                          #{idx + 1} · {entry.name}
+                          {entry.isPlayer ? ' (YOU)' : ''}
+                        </span>
+                        <span className="font-mono-tabular text-base font-bold text-white">
+                          {entry.kills} KILLS
+                        </span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-400">Combat Score:</span>{' '}
+                          <span className="font-mono-tabular font-semibold text-amber-300">
+                            {entry.combatScore.toLocaleString()}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400">Deaths:</span>{' '}
+                          <span className="font-mono-tabular font-semibold text-slate-300">
+                            {entry.deaths}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-slate-400 text-[10px]">Total Deaths:</span>{' '}
-                      <span className="font-mono-tabular font-semibold text-slate-300">{blueDeaths}</span>
-                    </div>
-                  </div>
+                  ))}
                 </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="border border-blue-400/20 bg-blue-500/5 px-4 py-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-xs font-bold text-blue-400" style={{ color: sideColors.blueHex }}>
+                        {isBomb ? 'Blue — Attackers' : 'Blue Task Force'}
+                      </span>
+                      <span className="font-mono-tabular text-base font-bold text-white">
+                        {match.blueScore} {isBomb ? 'RNDS' : 'PTS'}
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <span className="text-slate-400 text-[10px]">Total Kills:</span>{' '}
+                        <span className="font-mono-tabular font-semibold text-white">{blueKills}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 text-[10px]">Total Deaths:</span>{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-300">{blueDeaths}</span>
+                      </div>
+                    </div>
+                  </div>
 
-                <div className="border border-red-400/20 bg-red-500/5 px-4 py-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-display text-xs font-bold text-red-400" style={{ color: sideColors.redHex }}>
-                      Red Opposition
-                    </span>
-                    <span className="font-mono-tabular text-base font-bold text-white">{match.redScore} PTS</span>
-                  </div>
-                  <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-slate-400 text-[10px]">Total Kills:</span>{' '}
-                      <span className="font-mono-tabular font-semibold text-white">{redKills}</span>
+                  <div className="border border-red-400/20 bg-red-500/5 px-4 py-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-xs font-bold text-red-400" style={{ color: sideColors.redHex }}>
+                        {isBomb ? 'Red — Defenders' : 'Red Opposition'}
+                      </span>
+                      <span className="font-mono-tabular text-base font-bold text-white">
+                        {match.redScore} {isBomb ? 'RNDS' : 'PTS'}
+                      </span>
                     </div>
-                    <div>
-                      <span className="text-slate-400 text-[10px]">Total Deaths:</span>{' '}
-                      <span className="font-mono-tabular font-semibold text-slate-300">{redDeaths}</span>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <span className="text-slate-400 text-[10px]">Total Kills:</span>{' '}
+                        <span className="font-mono-tabular font-semibold text-white">{redKills}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 text-[10px]">Total Deaths:</span>{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-300">{redDeaths}</span>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
             </section>
 
             <section

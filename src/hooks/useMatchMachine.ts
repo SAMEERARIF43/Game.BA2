@@ -7,7 +7,14 @@ import {
   getModeDefaultLimits,
   normalizeGameMode,
 } from '../game/gameModeRules';
-import { CharacterId, GameSettings, GunId, KnifeCharmId, WeaponId } from '../game/types';
+import {
+  CharacterId,
+  GameSettings,
+  GunId,
+  KnifeCharmId,
+  TacticalEquipmentId,
+  WeaponId,
+} from '../game/types';
 import { MapId, TeamId } from '../maps/types';
 import {
   createInitialMatchState,
@@ -144,6 +151,7 @@ export interface MatchMachineActions {
   selectCharacter: (id: CharacterId, equipSignatureGun?: boolean) => void;
   selectGun: (id: GunId) => void;
   selectKnifeCharm: (id: KnifeCharmId) => void;
+  selectTacticalEquipment: (id: TacticalEquipmentId) => void;
   previewShowcase: (focus: 'gun' | 'knife', offsetX?: number) => void;
   lookupRoom: (roomCode: string) => Promise<RoomLookupSummary>;
   createPrivateMatch: (options: CreatePrivateMatchOptions) => Promise<void>;
@@ -162,6 +170,8 @@ export interface MatchMachineActions {
   setChatChannel: (channel: ChatChannel) => void;
   closeInMatchChat: (restorePointerLock: boolean) => void;
   respawnPlayer: () => void;
+  startHighlightReplay: (mvpId?: string) => void;
+  stopHighlightReplay: () => void;
 }
 
 export function useMatchMachine() {
@@ -213,12 +223,18 @@ export function useMatchMachine() {
     if (!canvas) return;
 
     const network = new NetworkManager({
-      onStateUpdate: (snapshot) => {
+      onStateUpdate: (snapshot, epoch) => {
+        if (epoch !== undefined && epoch !== stateRef.current.connectionEpoch) {
+          return;
+        }
         const prevStatus = stateRef.current.status;
         if (!isMultiplayerOrConnecting(prevStatus)) {
           return;
         }
-        const nextState = dispatchAction({ type: 'MP_STATE_SYNC', snapshot });
+        const nextState = dispatchAction({ type: 'MP_STATE_SYNC', snapshot, epoch });
+        if (!isMultiplayerOrConnecting(nextState.status)) {
+          return;
+        }
         if (prevStatus === 'mp_connecting' && isActiveMultiplayerStatus(nextState.status)) {
           navigateToRoute(deriveActiveRoute(nextState));
         }
@@ -245,20 +261,26 @@ export function useMatchMachine() {
       onChatUpdate: (messages) => {
         setChatMessages(messages);
       },
-      onSystemNotice: (message) => {
+      onSystemNotice: (message, epoch) => {
+        if (epoch !== undefined && epoch !== stateRef.current.connectionEpoch) {
+          return;
+        }
         if (!isActiveMultiplayerStatus(stateRef.current.status)) {
           return;
         }
-        dispatchAction({ type: 'MP_SYSTEM_NOTICE', message });
+        dispatchAction({ type: 'MP_SYSTEM_NOTICE', message, epoch });
         clearNoticeTimer();
         noticeTimerRef.current = window.setTimeout(() => {
           noticeTimerRef.current = null;
           dispatchAction({ type: 'CLEAR_SYSTEM_NOTICE' });
         }, 3500);
       },
-      onDisconnected: (reason) => {
+      onDisconnected: (reason, epoch) => {
+        if (epoch !== undefined && epoch !== stateRef.current.connectionEpoch) {
+          return;
+        }
         const wasMp = isMultiplayerOrConnecting(stateRef.current.status);
-        const nextState = dispatchAction({ type: 'MP_DISCONNECTED', reason });
+        const nextState = dispatchAction({ type: 'MP_DISCONNECTED', reason, epoch });
         if (!wasMp) {
           return;
         }
@@ -338,9 +360,26 @@ export function useMatchMachine() {
     };
     document.addEventListener('click', onDocumentClick);
 
-    // Handle initial direct URL route (e.g. /map/:id)
+    // Handle initial direct URL route (e.g. /map/:id) or ?autostart=1 verification entry
+    const autostartParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('autostart')
+        : null;
     if (stateRef.current.status === 'offline_paused') {
       manager.startMatch(stateRef.current.selectedMapId, false);
+    } else if (autostartParam === '1' && stateRef.current.status === 'menu') {
+      const mapId = stateRef.current.selectedMapId;
+      const mode: GameMode = normalizeGameMode(stateRef.current.settings.selectedGameMode, 'tdm');
+      const nextState = dispatchAction({
+        type: 'START_OFFLINE_MATCH',
+        mapId,
+        requestLock: false,
+        isCustomMatch: false,
+        startActive: true,
+      });
+      if (nextState.status === 'offline_playing') {
+        manager.startMatch(mapId, false, { mode, startActive: true });
+      }
     }
 
     return () => {
@@ -569,6 +608,18 @@ export function useMatchMachine() {
     [dispatchAction]
   );
 
+  const selectTacticalEquipment = useCallback(
+    (id: TacticalEquipmentId) => {
+      engineRef.current?.selectTacticalEquipment(id);
+      const saved = savePersistedSettings({
+        ...stateRef.current.settings,
+        tacticalEquipmentId: id,
+      });
+      dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
+    },
+    [dispatchAction]
+  );
+
   const previewShowcase = useCallback((focus: 'gun' | 'knife', offsetX = 0) => {
     engineRef.current?.setMenuShowcaseFocus(focus, offsetX);
   }, []);
@@ -599,14 +650,17 @@ export function useMatchMachine() {
       const latestSettings = stateRef.current.settings;
 
       try {
-        const snapshot = await network.createPrivateMatch({
-          ...options,
-          characterId: latestSettings.selectedCharacterId,
-          weaponId: latestSettings.selectedGunId,
-        });
+        const snapshot = await network.createPrivateMatch(
+          {
+            ...options,
+            characterId: latestSettings.selectedCharacterId,
+            weaponId: latestSettings.selectedGunId,
+          },
+          epoch
+        );
 
         if (stateRef.current.connectionEpoch !== epoch) {
-          await network.leaveRoom();
+          await network.leaveRoomIfEpoch(epoch);
           return;
         }
 
@@ -710,11 +764,12 @@ export function useMatchMachine() {
           playerName,
           password,
           latestSettings.selectedCharacterId,
-          latestSettings.selectedGunId
+          latestSettings.selectedGunId,
+          epoch
         );
 
         if (stateRef.current.connectionEpoch !== epoch) {
-          await network.leaveRoom();
+          await network.leaveRoomIfEpoch(epoch);
           return;
         }
 
@@ -734,8 +789,9 @@ export function useMatchMachine() {
   );
 
   const cancelMpConnect = useCallback(() => {
+    const cancelEpoch = stateRef.current.connectionEpoch;
     setConnectStage(null);
-    dispatchAction({ type: 'MP_CONNECT_CANCEL' });
+    dispatchAction({ type: 'MP_CONNECT_CANCEL', epoch: cancelEpoch });
     void networkRef.current?.leaveRoom();
   }, [dispatchAction]);
 
@@ -760,6 +816,7 @@ export function useMatchMachine() {
       networkRef.current?.pushSystemNoticeToChat('Returned to Solo Custom lobby.');
       return;
     }
+    engineRef.current?.stopHighlightReplay(false);
     networkRef.current?.returnToLobby();
   }, [dispatchAction]);
 
@@ -902,6 +959,14 @@ export function useMatchMachine() {
     engineRef.current?.closeChatInput(restorePointerLock);
   }, []);
 
+  const startHighlightReplay = useCallback((mvpId?: string) => {
+    engineRef.current?.startHighlightReplay(mvpId);
+  }, []);
+
+  const stopHighlightReplay = useCallback(() => {
+    engineRef.current?.stopHighlightReplay(true);
+  }, []);
+
   const derived = useMemo<MatchMachineDerived>(
     () => ({
       isMultiplayerInMatch:
@@ -939,6 +1004,7 @@ export function useMatchMachine() {
       selectCharacter,
       selectGun,
       selectKnifeCharm,
+      selectTacticalEquipment,
       previewShowcase,
       lookupRoom,
       createPrivateMatch,
@@ -957,6 +1023,8 @@ export function useMatchMachine() {
       setChatChannel,
       closeInMatchChat,
       respawnPlayer,
+      startHighlightReplay,
+      stopHighlightReplay,
     }),
     [
       backToMenu,
@@ -983,8 +1051,11 @@ export function useMatchMachine() {
       selectCharacter,
       selectGun,
       selectKnifeCharm,
+      selectTacticalEquipment,
       sendChatMessage,
+      startHighlightReplay,
       startRoomMatch,
+      stopHighlightReplay,
       switchRoomTeam,
       toggleRoomReady,
       updateCallsign,
