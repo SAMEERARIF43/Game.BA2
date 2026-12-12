@@ -1,9 +1,11 @@
+import 'dotenv/config';
 import path from 'node:path';
 import { matchMaker, Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import cors from 'cors';
 import express from 'express';
 import { getAllPublicRooms, getPublicRoomSummary, MatchRoom } from './rooms/MatchRoom.ts';
+import { createStatsRouter } from './routes/statsRoutes.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -110,7 +112,8 @@ export async function startServer(): Promise<void> {
           },
         })(req, res, next);
       });
-      app.use(express.json());
+      app.use(express.json({ limit: '16kb' }));
+      app.use('/api', createStatsRouter());
 
       app.get('/api/health', (_req, res) => {
         res.json({ ok: true, mode: IS_PROD ? 'production' : 'development' });

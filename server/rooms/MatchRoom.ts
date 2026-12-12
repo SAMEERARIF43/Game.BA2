@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type Client, Room, ServerError } from '@colyseus/core';
 import {
   isValidMapId,
@@ -31,6 +32,14 @@ import {
   normalizeGameMode,
   sortFfaParticipants,
 } from '../../src/game/gameModeRules.ts';
+import type { CharacterId } from '../../src/game/types.ts';
+import {
+  getConfiguredPlayerRepository,
+  type CompletedMatchPlayer,
+  type CompletedMatchSnapshot,
+  type PlayerProfile,
+  type PlayerRepository,
+} from '../db/repository.ts';
 
 export interface CreateRoomOptions {
   playerName?: string;
@@ -49,6 +58,7 @@ export interface CreateRoomOptions {
 
 export interface JoinRoomOptions {
   playerName?: string;
+  playerToken?: string;
   password?: string;
   characterId?: string;
   weaponId?: string;
@@ -108,12 +118,16 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-const VALID_CHARACTER_IDS = new Set(['assault', 'vanguard', 'breacher', 'marksman']);
+const VALID_CHARACTER_IDS = new Set<CharacterId>(['assault', 'vanguard', 'breacher', 'marksman']);
 const VALID_GUN_IDS = new Set(['shotgun', 'ak47', 'smg', 'sniper', 'pistol']);
 const VALID_STANCES = new Set(['stand', 'crouch', 'sprint', 'slide']);
 
-function normalizeCharacterId(raw: unknown): string {
-  return typeof raw === 'string' && VALID_CHARACTER_IDS.has(raw) ? raw : 'assault';
+function isValidCharacterId(raw: unknown): raw is CharacterId {
+  return typeof raw === 'string' && VALID_CHARACTER_IDS.has(raw as CharacterId);
+}
+
+function normalizeCharacterId(raw: unknown): CharacterId {
+  return isValidCharacterId(raw) ? raw : 'assault';
 }
 
 function getBotCharacterForWeapon(weaponId: string): string {
@@ -135,9 +149,27 @@ function sanitizeName(raw: unknown, fallback: string): string {
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
+interface MatchPlayerCapture {
+  sessionId: string;
+  callsign: string;
+  team: string;
+  characterId: string;
+  kills: number;
+  deaths: number;
+  bombPlants: number;
+  bombDefuses: number;
+}
+
+export interface MatchRoomDependencies {
+  matchResultSink?: (snapshot: CompletedMatchSnapshot) => void | Promise<void>;
+  repositoryProvider?: () => PlayerRepository | null;
+}
+
 export class MatchRoom extends Room<{ state: MatchStateType }> {
   public maxClients = 12;
 
+  private readonly repositoryProvider: () => PlayerRepository | null;
+  private readonly matchResultSink: (snapshot: CompletedMatchSnapshot) => void | Promise<void>;
   private roomPassword = '';
   private spawnProtectionUntil = new Map<string, number>();
   private lastShotAt = new Map<string, number>();
@@ -150,6 +182,27 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
   private killFeedSeq = 0;
   private pingSeq = 0;
   private chatSeq = 0;
+  private currentMatchId = randomUUID();
+  private matchResultQueued = false;
+  private persistentPlayerIds = new Map<string, string>();
+  private preferredTacticalBySession = new Map<string, PlayerProfile['preferredTactical']>();
+  private pendingIdentityBySession = new Map<string, Promise<void>>();
+  private bombPlantsBySession = new Map<string, number>();
+  private bombDefusesBySession = new Map<string, number>();
+  private departedMatchPlayers = new Map<string, MatchPlayerCapture>();
+
+  public constructor(dependencies: MatchRoomDependencies = {}) {
+    super();
+    this.repositoryProvider = dependencies.repositoryProvider ?? getConfiguredPlayerRepository;
+    this.matchResultSink =
+      dependencies.matchResultSink ??
+      (async (snapshot) => {
+        const repository = this.repositoryProvider();
+        if (repository) {
+          await repository.recordCompletedMatch(snapshot);
+        }
+      });
+  }
 
   public onCreate(options: CreateRoomOptions = {}): void {
     const code = generateUniqueRoomCode();
@@ -290,12 +343,20 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     }
 
     this.state.players.set(client.sessionId, player);
+    this.bombPlantsBySession.set(client.sessionId, 0);
+    this.bombDefusesBySession.set(client.sessionId, 0);
+    if (typeof options.playerToken === 'string' && /^[0-9a-f]{64}$/i.test(options.playerToken)) {
+      this.resolvePlayerIdentity(client.sessionId, options.playerToken);
+    }
     this.emitSystemChat(`${player.name} joined the room (${player.team.toUpperCase()}).`);
   }
 
   public onLeave(client: Client): void {
     const leaving = this.state.players.get(client.sessionId);
     if (leaving) {
+      if (!leaving.isBot) {
+        this.departedMatchPlayers.set(client.sessionId, this.captureMatchPlayer(leaving));
+      }
       this.state.players.delete(client.sessionId);
       this.emitSystemChat(`${leaving.name} left the room.`);
     }
@@ -510,7 +571,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     this.onMessage('select_loadout', (client, payload: { weaponId?: string; characterId?: string }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
-      if (typeof payload?.characterId === 'string' && VALID_CHARACTER_IDS.has(payload.characterId)) {
+      if (isValidCharacterId(payload?.characterId)) {
         p.characterId = payload.characterId;
       }
       if (typeof payload?.weaponId === 'string' && VALID_GUN_IDS.has(payload.weaponId)) {
@@ -585,7 +646,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
             }
           }
         }
-        if (typeof payload.characterId === 'string' && VALID_CHARACTER_IDS.has(payload.characterId)) {
+        if (isValidCharacterId(payload.characterId)) {
           p.characterId = payload.characterId;
         }
         if (typeof payload.stance === 'string' && VALID_STANCES.has(payload.stance)) {
@@ -856,6 +917,16 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     this.state.winner = '';
     this.state.winnerId = '';
     this.state.winnerName = '';
+    this.currentMatchId = randomUUID();
+    this.matchResultQueued = false;
+    this.departedMatchPlayers.clear();
+    this.bombPlantsBySession.clear();
+    this.bombDefusesBySession.clear();
+    this.state.players.forEach((p) => {
+      if (p.isBot) return;
+      this.bombPlantsBySession.set(p.id, 0);
+      this.bombDefusesBySession.set(p.id, 0);
+    });
     if (mode === 'bomb') {
       this.state.timeLimit = clamp(this.state.timeLimit || BOMB_ROUND_DURATION_SEC, 30, 300);
       this.state.roundsToWin = clamp(this.state.roundsToWin || BOMB_ROUNDS_TO_WIN, 1, 13);
@@ -1059,7 +1130,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           this.state.winnerId = shooter.id;
           this.state.winnerName = shooter.name;
           this.state.winner = shooter.team === 'red' ? 'red' : 'blue';
-          this.state.phase = 'ended';
+          this.transitionToEnded();
         }
         return;
       }
@@ -1092,10 +1163,10 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
 
       if (this.state.blueScore >= this.state.killLimit) {
         this.state.winner = 'blue';
-        this.state.phase = 'ended';
+        this.transitionToEnded();
       } else if (this.state.redScore >= this.state.killLimit) {
         this.state.winner = 'red';
-        this.state.phase = 'ended';
+        this.transitionToEnded();
       }
     }
   }
@@ -1117,9 +1188,9 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     const roundsTarget = Math.max(1, this.state.roundsToWin || BOMB_ROUNDS_TO_WIN);
     if (this.state.blueScore >= roundsTarget || this.state.redScore >= roundsTarget) {
       this.state.winner = this.state.blueScore >= roundsTarget ? 'blue' : 'red';
-      this.state.phase = 'ended';
       this.state.bombPhase = 'round_end';
       this.state.roundTransitionTimer = 0;
+      this.transitionToEnded();
       return;
     }
 
@@ -1221,6 +1292,12 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
 
     if (nextProgress >= 1) {
       if (activeAction === 'plant' && activeSiteId) {
+        if (!activeActor.isBot) {
+          this.bombPlantsBySession.set(
+            activeActor.id,
+            (this.bombPlantsBySession.get(activeActor.id) ?? 0) + 1
+          );
+        }
         this.state.bombPhase = 'planted';
         this.state.bombSite = activeSiteId;
         this.state.bombCarrierId = '';
@@ -1233,6 +1310,12 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         this.state.bombActionProgress = 0;
         this.emitSystemChat(`${activeActor.name} planted the bomb at Site ${activeSiteId}!`);
       } else if (activeAction === 'defuse') {
+        if (!activeActor.isBot) {
+          this.bombDefusesBySession.set(
+            activeActor.id,
+            (this.bombDefusesBySession.get(activeActor.id) ?? 0) + 1
+          );
+        }
         this.state.bombPhase = 'defused';
         this.state.bombActionPlayerId = '';
         this.state.bombActionType = '';
@@ -1299,7 +1382,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         } else {
           this.state.winner = 'draw';
         }
-        this.state.phase = 'ended';
+        this.transitionToEnded();
         return;
       }
     }
@@ -1314,6 +1397,124 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       } else if (p.isBot) {
         this.simulateBot(p, dt);
       }
+    });
+  }
+
+  private transitionToEnded(): void {
+    if (this.state.phase === 'ended') return;
+    this.state.phase = 'ended';
+    this.queueCompletedMatchPersistence();
+  }
+
+  private resolvePlayerIdentity(sessionId: string, token: string): void {
+    let repository: PlayerRepository | null;
+    try {
+      repository = this.repositoryProvider();
+    } catch (error) {
+      console.error('[Strike Force] Could not initialize player persistence for a room join.', error);
+      return;
+    }
+    if (!repository) return;
+
+    const playerRepository = repository;
+    const pending = Promise.resolve()
+      .then(() => playerRepository.getPlayerByToken(token))
+      .then((profile) => {
+        if (!profile) return;
+        this.persistentPlayerIds.set(sessionId, profile.playerId);
+        this.preferredTacticalBySession.set(sessionId, profile.preferredTactical);
+        const player = this.state.players.get(sessionId);
+        if (player) player.name = profile.callsign;
+        const departed = this.departedMatchPlayers.get(sessionId);
+        if (departed) departed.callsign = profile.callsign;
+      })
+      .catch((error: unknown) => {
+        console.error('[Strike Force] Could not resolve a player identity for a room join.', error);
+      });
+    this.pendingIdentityBySession.set(sessionId, pending);
+  }
+
+  private captureMatchPlayer(player: PlayerSchemaType): MatchPlayerCapture {
+    return {
+      sessionId: player.id,
+      callsign: player.name,
+      team: player.team,
+      characterId: player.characterId,
+      kills: player.kills,
+      deaths: player.deaths,
+      bombPlants: this.bombPlantsBySession.get(player.id) ?? 0,
+      bombDefuses: this.bombDefusesBySession.get(player.id) ?? 0,
+    };
+  }
+
+  private queueCompletedMatchPersistence(): void {
+    if (this.matchResultQueued) return;
+    this.matchResultQueued = true;
+
+    const captures = new Map(this.departedMatchPlayers);
+    this.state.players.forEach((player) => {
+      if (!player.isBot) captures.set(player.id, this.captureMatchPlayer(player));
+    });
+    const pendingIdentityLookups = [...this.pendingIdentityBySession.values()];
+    const match = {
+      matchId: this.currentMatchId,
+      mode: normalizeGameMode(this.state.mode, 'tdm'),
+      mapId: this.state.mapId,
+      winner: this.state.winner || null,
+      winnerId: this.state.winnerId,
+      playedAt: new Date().toISOString(),
+    };
+
+    setImmediate(() => {
+      void Promise.resolve()
+        .then(async () => {
+          await Promise.all(pendingIdentityLookups);
+          const playersById = new Map<string, CompletedMatchPlayer>();
+          for (const capture of captures.values()) {
+            const playerId = this.persistentPlayerIds.get(capture.sessionId);
+            if (!playerId) continue;
+
+            const characterId = normalizeCharacterId(capture.characterId);
+            const tacticalId = this.preferredTacticalBySession.get(capture.sessionId) ?? null;
+            const won =
+              match.mode === 'ffa'
+                ? match.winnerId === capture.sessionId
+                : match.winner === capture.team;
+            const existing = playersById.get(playerId);
+            if (existing) {
+              existing.kills += capture.kills;
+              existing.deaths += capture.deaths;
+              existing.bombPlants += capture.bombPlants;
+              existing.bombDefuses += capture.bombDefuses;
+              existing.won ||= won;
+              continue;
+            }
+
+            playersById.set(playerId, {
+              playerId,
+              callsign: capture.callsign,
+              characterId,
+              tacticalId,
+              kills: capture.kills,
+              deaths: capture.deaths,
+              won,
+              bombPlants: capture.bombPlants,
+              bombDefuses: capture.bombDefuses,
+            });
+          }
+          if (playersById.size === 0) return;
+          await this.matchResultSink({
+            matchId: match.matchId,
+            mode: match.mode,
+            mapId: match.mapId,
+            winner: match.winner,
+            playedAt: match.playedAt,
+            players: [...playersById.values()],
+          });
+        })
+        .catch((error: unknown) => {
+          console.error('[Strike Force] Could not persist a completed match.', error);
+        });
     });
   }
 
