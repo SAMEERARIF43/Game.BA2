@@ -62,6 +62,7 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
   const [joinPassword, setJoinPassword] = useState('');
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinCodeInvalid, setJoinCodeInvalid] = useState(false);
   const [roomPreview, setRoomPreview] = useState<RoomLookupSummary | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
 
@@ -158,8 +159,10 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setJoinError(null);
+    setJoinCodeInvalid(false);
     const code = joinCode.trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) {
+      setJoinCodeInvalid(true);
       setJoinError('Enter a valid 6-character room code (e.g. WAR482).');
       return;
     }
@@ -176,18 +179,18 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
   };
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[#090d13]/80 p-3 backdrop-blur-sm sm:p-5">
-      <div className="my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-5xl overflow-y-auto border border-white/15 bg-[#0e131b]/95 p-4 shadow-2xl sm:p-6">
+    <div className="pointer-events-auto fixed inset-0 z-20 flex min-w-0 items-center justify-center overflow-y-auto bg-[#090d13]/80 p-3 backdrop-blur-sm sm:p-5">
+      <div className="my-auto max-h-[calc(100vh-1.5rem)] w-full min-w-0 max-w-5xl overflow-y-auto border border-white/15 bg-[#0e131b]/95 p-4 shadow-2xl sm:p-6">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
-          <div>
+          <div className="min-w-0">
             <h1 className="font-display text-2xl font-bold text-white">Custom Private Match</h1>
             <p className="mt-1 text-xs text-slate-400">
               Host an authoritative Colyseus lobby or join with a 6-character invite code
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 min-[391px]:w-auto min-[391px]:flex-nowrap">
             <label className="flex items-center gap-2 text-xs text-slate-300">
               <span>Callsign</span>
               <input
@@ -212,24 +215,24 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
         </div>
 
         {errorBanner && (
-          <div className="mt-4 border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+          <div role="alert" aria-live="polite" className="mt-4 border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
             {errorBanner}
           </div>
         )}
 
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="mt-6 grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Create Private Match Form */}
           <form
             onSubmit={handleCreateSubmit}
-            className="border border-white/10 bg-black/35 p-5 lg:col-span-7"
+            className="min-w-0 border border-white/10 bg-black/35 p-5 lg:col-span-7"
           >
             <div className="flex items-center gap-2 border-b border-white/10 pb-3">
               <Plus className="h-4 w-4 text-amber-400" />
               <h2 className="font-display text-base font-bold text-white">Create Private Match</h2>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block sm:col-span-2">
+            <div className="mt-4 grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className="block min-w-0 sm:col-span-2">
                 <span className="text-xs text-slate-300">Room Name</span>
                 <input
                   type="text"
@@ -241,7 +244,7 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
                 />
               </label>
 
-              <div className="sm:col-span-2">
+              <div className="min-w-0 sm:col-span-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">Game Mode</span>
                   <span className="font-mono-tabular text-[11px] text-amber-300">
@@ -274,61 +277,64 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
                 </div>
               </div>
 
-              <div className="sm:col-span-2">
+              <div className="min-w-0 sm:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-300">Operation Map</span>
                   <MapViewModeToggle value={mapViewMode} onChange={setMapViewMode} />
                 </div>
-                <div
-                  className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
-                  role="radiogroup"
-                  aria-label="Select custom match map"
-                >
+                <fieldset className="mt-2 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                  <legend className="sr-only">Select custom match map</legend>
                   {MAP_LIST.map((m) => {
                     const active = mapId === m.id;
                     return (
-                      <button
+                      <label
                         key={m.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
                         data-map-card={m.id}
-                        onClick={() => setMapId(m.id)}
-                        className={`flex min-w-0 cursor-pointer flex-col border p-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        className={`relative flex min-w-0 cursor-pointer flex-col border p-2 text-left transition-all ${
                           active
                             ? 'border-amber-400 bg-amber-400/14 shadow-[0_0_16px_rgba(245,158,11,0.16)]'
                             : 'border-white/10 bg-black/45 hover:border-white/25 hover:bg-white/[0.05]'
                         }`}
                       >
-                        <div className="relative">
-                          <MapPreview
-                            mapId={m.id}
-                            variant="card"
-                            viewMode={mapViewMode}
-                            selected={active}
-                            className="h-20 w-full"
-                          />
-                          {active && (
-                            <span className="absolute left-1.5 top-1.5 bg-amber-400 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold tracking-wider text-slate-950">
-                              SELECTED
+                        <input
+                          className="peer sr-only"
+                          type="radio"
+                          name="custom-match-map"
+                          value={m.id}
+                          checked={active}
+                          onChange={() => setMapId(m.id)}
+                        />
+                        <div className="min-w-0 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-amber-400">
+                          <div className="relative">
+                            <MapPreview
+                              mapId={m.id}
+                              variant="card"
+                              viewMode={mapViewMode}
+                              selected={active}
+                              className="h-20 w-full"
+                            />
+                            {active && (
+                              <span className="absolute left-1.5 top-1.5 bg-amber-400 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold tracking-wider text-slate-950">
+                                SELECTED
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex min-w-0 items-center justify-between gap-1.5">
+                            <span className="truncate font-display text-xs font-bold text-white">
+                              {m.name}
                             </span>
-                          )}
+                            <span className="shrink-0 border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono-tabular text-[9px] text-amber-300">
+                              {m.engagementRange}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 line-clamp-1 text-xs text-slate-400">
+                            {m.tagline}
+                          </p>
                         </div>
-                        <div className="mt-1.5 flex items-center justify-between gap-1.5">
-                          <span className="truncate font-display text-xs font-bold text-white">
-                            {m.name}
-                          </span>
-                          <span className="shrink-0 border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono-tabular text-[9px] text-amber-300">
-                            {m.engagementRange}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 line-clamp-1 text-[10px] text-slate-400">
-                          {m.tagline}
-                        </p>
-                      </button>
+                      </label>
                     );
                   })}
-                </div>
+                </fieldset>
               </div>
 
               <label className="block sm:col-span-2">
@@ -446,7 +452,7 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
             </div>
 
             {createError && (
-              <div className="mt-4 border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+              <div role="alert" aria-live="polite" className="mt-4 border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
                 {createError}
               </div>
             )}
@@ -476,7 +482,7 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
           {/* Join Private Match Form */}
           <form
             onSubmit={handleJoinSubmit}
-            className="flex flex-col justify-between border border-white/10 bg-black/35 p-5 lg:col-span-5"
+            className="flex min-w-0 flex-col justify-between border border-white/10 bg-black/35 p-5 lg:col-span-5"
           >
             <div>
               <div className="flex items-center gap-2 border-b border-white/10 pb-3">
@@ -491,10 +497,14 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
                     type="text"
                     maxLength={6}
                     value={joinCode}
-                    onChange={(e) =>
-                      setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-                    }
-                    className="mt-1.5 w-full border border-white/15 bg-black/60 px-3.5 py-2.5 font-mono-tabular text-lg font-bold tracking-[0.25em] text-amber-300 uppercase outline-none focus:border-amber-400"
+                    onChange={(e) => {
+                      setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                      setJoinCodeInvalid(false);
+                      setJoinError(null);
+                    }}
+                    aria-invalid={joinCodeInvalid || undefined}
+                    aria-describedby={joinCodeInvalid ? 'join-code-error' : undefined}
+                    className="mt-1.5 w-full min-w-0 border border-white/15 bg-black/60 px-3.5 py-2.5 font-mono-tabular text-lg font-bold tracking-[0.25em] text-amber-300 placeholder:text-slate-400 uppercase outline-none focus:border-amber-400"
                     placeholder="WAR482"
                   />
                 </label>
@@ -537,7 +547,12 @@ export const CustomMatchMenu: React.FC<CustomMatchMenuProps> = ({
                 </label>
 
                 {joinError && (
-                  <div className="border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  <div
+                    id={joinCodeInvalid ? 'join-code-error' : undefined}
+                    role="alert"
+                    aria-live="polite"
+                    className="border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+                  >
                     {joinError}
                   </div>
                 )}

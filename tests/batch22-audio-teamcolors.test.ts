@@ -321,6 +321,8 @@ test('Batch 22: Custom ally and enemy colors propagate to GameHUD, ScoreboardOve
     })
   );
   assert.ok(deathHtml.includes('Viper-Red'));
+  assert.ok(deathHtml.includes('role="dialog"'));
+  assert.ok(deathHtml.includes('aria-modal="true"'));
   assert.ok(deathHtml.includes('color:#fbbf24'));
   assert.ok(deathHtml.includes('background-color:#fbbf24'));
 });

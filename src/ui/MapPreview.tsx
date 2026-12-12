@@ -690,10 +690,10 @@ export const MapViewModeToggle: React.FC<MapViewModeToggleProps> = ({
   onChange,
   size = 'sm',
 }) => {
-  const btnPad = size === 'md' ? 'px-3 py-1.5 text-[11px]' : 'px-2.5 py-1 text-[10px]';
+  const btnPad = size === 'md' ? 'px-3 py-1.5 text-[11px]' : 'px-2.5 py-1 text-[11px]';
   return (
     <div
-      className="inline-flex border border-white/15 bg-black/50 p-0.5"
+      className="flex w-full min-w-0 flex-col border border-white/15 bg-black/50 p-0.5 min-[450px]:inline-flex min-[450px]:w-auto min-[450px]:flex-row"
       role="group"
       aria-label="Map preview mode"
     >
@@ -701,26 +701,26 @@ export const MapViewModeToggle: React.FC<MapViewModeToggleProps> = ({
         type="button"
         aria-pressed={value === 'scenic'}
         onClick={() => onChange('scenic')}
-        className={`inline-flex cursor-pointer items-center gap-1.5 font-mono-tabular font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap ${btnPad} ${
+        className={`inline-flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-1.5 whitespace-normal text-left font-mono-tabular font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 min-[450px]:min-h-0 min-[450px]:w-auto min-[450px]:whitespace-nowrap ${btnPad} ${
           value === 'scenic'
             ? 'bg-amber-500/20 text-amber-200'
             : 'text-slate-400 hover:text-white'
         }`}
       >
-        <Layers className="h-3 w-3" />
+        <Layers className="h-3 w-3 shrink-0" />
         Scenic View
       </button>
       <button
         type="button"
         aria-pressed={value === 'tactical'}
         onClick={() => onChange('tactical')}
-        className={`inline-flex cursor-pointer items-center gap-1.5 font-mono-tabular font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap ${btnPad} ${
+        className={`inline-flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-1.5 whitespace-normal text-left font-mono-tabular font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 min-[450px]:min-h-0 min-[450px]:w-auto min-[450px]:whitespace-nowrap ${btnPad} ${
           value === 'tactical'
             ? 'bg-sky-500/25 text-sky-200'
             : 'text-slate-400 hover:text-white'
         }`}
       >
-        <Compass className="h-3 w-3" />
+        <Compass className="h-3 w-3 shrink-0" />
         Tactical Blueprint (Sites A/B)
       </button>
     </div>

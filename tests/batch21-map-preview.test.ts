@@ -162,11 +162,23 @@ test('Batch 21: CustomMatchMenu and LobbyScreen render interactive visual map ca
     );
 
     assert.ok(!customMenuHtml.includes('<select'), 'CustomMatchMenu should replace plain map dropdown with visual cards');
+    assert.strictEqual(
+      (customMenuHtml.match(/type="radio"/g) ?? []).length,
+      MAP_LIST.length,
+      'CustomMatchMenu should expose each map as a native radio option'
+    );
+    assert.ok(customMenuHtml.includes('name="custom-match-map"'));
+    assert.ok(customMenuHtml.includes('placeholder:text-slate-400'));
     for (const mapDef of MAP_LIST) {
       assert.ok(customMenuHtml.includes(`data-map-card="${mapDef.id}"`));
       assert.ok(customMenuHtml.includes(`data-map-preview="${mapDef.id}"`));
       assert.ok(customMenuHtml.includes(mapDef.name));
     }
+    assert.strictEqual(
+      (customMenuHtml.match(/line-clamp-1 text-xs text-slate-400/g) ?? []).length,
+      MAP_LIST.length,
+      'Map descriptions should use the documented body-copy size'
+    );
 
     const hostLobbyHtml = renderToStaticMarkup(
       React.createElement(LobbyScreen, {

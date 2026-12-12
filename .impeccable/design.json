@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T22:46:03+05:00",
+  "title": "Design System: Strike Force",
+  "extensions": {
+    "colorMeta": {
+      "signal-amber": {
+        "role": "primary",
+        "displayName": "Signal Amber",
+        "canonical": "#f59e0b",
+        "tonalRamp": ["#451a03", "#78350f", "#92400e", "#b45309", "#d97706", "#f59e0b", "#fbbf24", "#fcd34d"]
+      },
+      "signal-cyan": {
+        "role": "secondary",
+        "displayName": "Targeting Cyan",
+        "canonical": "#38bdf8",
+        "tonalRamp": ["#082f49", "#0c4a6e", "#075985", "#0369a1", "#0284c7", "#0ea5e9", "#38bdf8", "#7dd3fc"]
+      },
+      "objective-green": {
+        "role": "tertiary",
+        "displayName": "Objective Green",
+        "canonical": "#10b981",
+        "tonalRamp": ["#022c22", "#064e3b", "#065f46", "#047857", "#059669", "#10b981", "#34d399", "#6ee7b7"]
+      },
+      "danger-red": {
+        "role": "danger",
+        "displayName": "Threat Red",
+        "canonical": "#ef4444",
+        "tonalRamp": ["#450a0a", "#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fca5a5"]
+      },
+      "neutral-background": {
+        "role": "neutral",
+        "displayName": "Night Field",
+        "canonical": "#0b0e13",
+        "tonalRamp": ["#020617", "#0f172a", "#1e293b", "#334155", "#475569", "#64748b", "#94a3b8", "#cbd5e1"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Chakra Petch",
+        "purpose": "Menu and section headings, operator names, and primary action labels."
+      },
+      "body": {
+        "displayName": "Plus Jakarta Sans",
+        "purpose": "Readable instructions, descriptions, and general interface copy."
+      },
+      "label": {
+        "displayName": "JetBrains Mono",
+        "purpose": "Compact controls, status values, counters, and technical labels."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "state-transition",
+        "value": "150ms cubic-bezier(0.4, 0, 0.2, 1)",
+        "purpose": "Short color transitions on interactive controls."
+      },
+      {
+        "name": "map-card-enter",
+        "value": "340ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "One-time map card entrance; disabled when reduced motion is requested."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single most important action in a menu or selection flow.",
+      "html": "<button class=\"ds-button-primary\">DEPLOY</button>",
+      "css": ".ds-button-primary { border: 0; background: #f59e0b; color: #0b0e13; padding: 6px 14px; font: 700 12px 'Chakra Petch', sans-serif; cursor: pointer; transition: background-color 150ms ease; } .ds-button-primary:hover { background: #fbbf24; } .ds-button-primary:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; } .ds-button-primary:active { background: #d97706; }"
+    },
+    {
+      "name": "Secondary Action",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "An alternate or reversible action that should remain visually subordinate.",
+      "html": "<button class=\"ds-button-secondary\">BACK TO MENU</button>",
+      "css": ".ds-button-secondary { border: 1px solid rgba(255,255,255,0.15); background: rgba(255,255,255,0.05); color: #f1f5f9; padding: 10px 16px; font: 600 12px 'Chakra Petch', sans-serif; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease; } .ds-button-secondary:hover { border-color: rgba(245,158,11,0.5); background: rgba(255,255,255,0.1); } .ds-button-secondary:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; } .ds-button-secondary:active { background: rgba(255,255,255,0.14); }"
+    },
+    {
+      "name": "Top Navigation",
+      "kind": "nav",
+      "refersTo": "navigation-active",
+      "description": "Compact menu navigation with an amber active state and a clear keyboard focus ring.",
+      "html": "<nav class=\"ds-menu-nav\"><button class=\"ds-menu-nav-item is-active\">PLAY</button><button class=\"ds-menu-nav-item\">LOADOUT</button></nav>",
+      "css": ".ds-menu-nav { display: flex; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.12); background: #070b11; } .ds-menu-nav-item { border: 0; border-bottom: 2px solid transparent; background: transparent; color: #cbd5e1; padding: 12px 16px; font: 700 12px 'Chakra Petch', sans-serif; letter-spacing: 0.08em; cursor: pointer; } .ds-menu-nav-item:hover { color: #ffffff; background: rgba(255,255,255,0.04); } .ds-menu-nav-item:focus-visible { outline: 2px solid #fbbf24; outline-offset: -2px; } .ds-menu-nav-item:active { background: rgba(245,158,11,0.12); } .ds-menu-nav-item.is-active { color: #f59e0b; border-bottom-color: #f59e0b; }"
+    },
+    {
+      "name": "Selected Operator Option",
+      "kind": "card",
+      "refersTo": "operator-option-selected",
+      "description": "A compact choice tile for selecting an operator, weapon, or other loadout option.",
+      "html": "<button class=\"ds-option is-selected\"><strong>ASSAULT</strong><span>AK-47 · RED DOT</span></button>",
+      "css": ".ds-option { display: flex; flex-direction: column; gap: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.45); color: #cbd5e1; padding: 8px 10px; text-align: left; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease; } .ds-option:hover { border-color: rgba(255,255,255,0.3); background: rgba(255,255,255,0.06); } .ds-option:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; } .ds-option:active { background: rgba(245,158,11,0.2); } .ds-option.is-selected { border-color: #f59e0b; background: rgba(245,158,11,0.14); color: #ffffff; } .ds-option span { color: #cbd5e1; font: 500 10px 'JetBrains Mono', monospace; }"
+    },
+    {
+      "name": "Menu Panel",
+      "kind": "card",
+      "refersTo": "menu-panel",
+      "description": "A functional grouping panel that preserves contrast over the live 3D viewport.",
+      "html": "<section class=\"ds-menu-panel\"><h2>OPERATOR PROFILE</h2><p>Choose your loadout.</p></section>",
+      "css": ".ds-menu-panel { border: 1px solid rgba(255,255,255,0.12); background: rgba(11,16,23,0.92); color: #f1f5f9; padding: 14px; } .ds-menu-panel h2 { margin: 0; color: #f1f5f9; font: 700 14px 'Chakra Petch', sans-serif; } .ds-menu-panel p { margin: 8px 0 0; color: #94a3b8; font: 400 12px 'Plus Jakarta Sans', sans-serif; }"
+    },
+    {
+      "name": "HUD Status Tag",
+      "kind": "custom",
+      "refersTo": "hud-status-tag",
+      "description": "A compact, edge-anchored match status label that does not obscure the aim point.",
+      "html": "<span class=\"ds-hud-tag\">AMMO 30 / 90</span>",
+      "css": ".ds-hud-tag { display: inline-flex; border: 1px solid rgba(245,158,11,0.4); background: rgba(2,6,23,0.92); color: #f59e0b; padding: 2px 6px; font: 600 10px 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Tactical Command Deck",
+    "overview": "The interface sits over a full-screen 3D game world. In setup and loadout flows, use disciplined, high-contrast panels that help players make a choice while keeping the operator and environment visible. The Deadshot-inspired reference is about menu hierarchy and composition; keep the product's own name, assets, and visual details.\n\nDuring play, the interface changes register: keep the HUD peripheral, sparse, and legible at a glance. Combat and objective state earn emphasis; menus and loadout panels may be denser, but they must not turn the live HUD into a stack of cards. The approved visual direction rejects decorative SaaS cards, generic gradients, clutter, and noisy animation.",
+    "keyCharacteristics": [
+      "Full-screen 3D viewport remains the visual anchor.",
+      "Amber marks primary action and selection; other accents carry state meaning.",
+      "Menu panels are dense and deliberate; the in-match HUD is peripheral and restrained.",
+      "Square geometry, fine borders, compact technical labels, and clear focus states."
+    ],
+    "rules": [
+      {
+        "name": "The Signal-Meaning Rule",
+        "body": "Amber is for action and selection. Cyan, green, and red identify informational, objective, and danger states; do not use them as interchangeable decoration.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do keep the 3D scene visible behind setup and map-selection views.",
+      "Do reserve amber for primary actions and selected states.",
+      "Do use cyan, green, and red only for their established informational, objective, and danger meanings.",
+      "Do keep HUD information peripheral, glanceable, and pointer-transparent unless it is an active control.",
+      "Do preserve visible keyboard focus and the existing compact typography hierarchy."
+    ],
+    "donts": [
+      "Don't add decorative SaaS-style cards or generic gradients.",
+      "Don't let the in-match HUD inherit the density of menu or loadout overlays.",
+      "Don't add noisy, continuous animation to informational UI; respect reduced-motion preferences.",
+      "Don't use accent colors decoratively or weaken contrast for tactical readouts."
+    ]
+  }
+}

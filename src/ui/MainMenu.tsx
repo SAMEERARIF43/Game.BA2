@@ -132,13 +132,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       }}
     >
       {/* Deadshot-Inspired Top Bar Navigation */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/12 bg-[#070b11]/85 px-4 backdrop-blur-md sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="grid h-8 w-8 shrink-0 place-items-center border border-amber-400/50 bg-amber-500/15 text-amber-400">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/12 bg-[#070b11]/85 px-2 backdrop-blur-md sm:gap-4 sm:px-6">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className="grid h-7 w-7 shrink-0 place-items-center border border-amber-400/50 bg-amber-500/15 text-amber-400 sm:h-8 sm:w-8">
             <Crosshair className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="truncate font-display text-lg font-bold tracking-tight text-white sm:text-xl">
+            <div className="whitespace-nowrap font-display text-[15px] font-bold tracking-tight text-white sm:text-xl">
               STRIKE FORCE
             </div>
             <div className="hidden truncate font-mono-tabular text-[10px] tracking-wider text-slate-400 sm:block">
@@ -147,7 +147,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         </div>
 
-        <nav className="flex h-full items-center gap-1 overflow-x-auto sm:gap-2" aria-label="Main Menu Navigation">
+        <nav className="flex h-full min-w-0 flex-1 items-center justify-end gap-0.5 overflow-x-auto sm:gap-2" aria-label="Main Menu Navigation">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -156,7 +156,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 font-display text-xs font-bold tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:px-4 ${
+                className={`relative flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2 font-display text-[11px] font-bold tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:px-4 sm:text-xs ${
                   active
                     ? 'text-amber-400'
                     : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'

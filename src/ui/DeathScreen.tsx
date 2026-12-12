@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Crosshair, RotateCcw, ShieldAlert, Sparkles } from 'lucide-react';
 import { resolveWeaponIdFromName } from '../game/ammoDisplay';
 import {
@@ -31,6 +31,7 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
   onSelectKnifeCharm,
   onRespawn,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const mode = hud.gameMode ?? hud.match.mode ?? 'tdm';
   const sideColors = resolveSideColors(teamColors, hud.localTeam, mode);
   const killerColor =
@@ -46,6 +47,17 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
   const killerWeaponId = resolveWeaponIdFromName(
     hud.killerBanner?.weaponName ?? hud.lastKillerWeapon
   );
+
+  useEffect(() => {
+    const previousFocus = document.activeElement;
+    dialogRef.current?.focus({ preventScroll: true });
+
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -103,10 +115,35 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-6"
       role="dialog"
-      aria-modal="false"
+      aria-modal="true"
       aria-label="Eliminated loadout and respawn"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key !== 'Tab') return;
+
+        const focusable = e.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled):not([type="radio"]), input[type="radio"]:checked:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (!first || !last) {
+          e.preventDefault();
+          e.currentTarget.focus();
+        } else if (e.currentTarget === document.activeElement) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }}
     >
       <div className="w-full max-w-3xl border border-slate-400/25 bg-[#0b0f17]/94 p-4 shadow-2xl shadow-black/60 backdrop-blur-md sm:p-5">
         {/* Top Elimination Header */}
@@ -223,10 +260,7 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
                   key={gunId}
                   type="button"
                   aria-pressed={selected}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onSelectGun(gunId);
-                  }}
+                  onClick={() => onSelectGun(gunId)}
                   className={`flex min-w-0 cursor-pointer flex-col justify-between border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     selected
                       ? 'border-amber-400 bg-amber-400/16 text-white shadow-[inset_0_0_0_1px_rgba(251,191,36,0.18)]'
@@ -297,10 +331,7 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
                     type="button"
                     aria-pressed={active}
                     title={charm.name}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onSelectKnifeCharm(charmId);
-                    }}
+                    onClick={() => onSelectKnifeCharm(charmId)}
                     className={`flex cursor-pointer items-center gap-1.5 border px-2 py-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       active
                         ? 'border-amber-400/80 bg-amber-400/18 text-white'
