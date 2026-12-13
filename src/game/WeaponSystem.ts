@@ -99,6 +99,10 @@ interface WeaponModelRig {
   root: TransformNode;
   muzzlePoint: TransformNode;
   ejectionPort: TransformNode;
+  boltPart?: Mesh;
+  pumpPart?: Mesh;
+  chargePart?: Mesh;
+  opticPart?: Mesh;
   hipPos: Vector3;
   adsPos: Vector3;
   adsRot: Vector3;
@@ -193,6 +197,7 @@ export class WeaponSystem {
   private vmLandDip = 0;
   private cycleImpulseTimer = 0;
   private cycleImpulseWeapon: WeaponId | null = null;
+  private cycleImpulseDuration = 0;
   private pendingCasingTimer = 0;
   private pendingCasingWeapon: WeaponId | null = null;
   private bobTimer = 0;
@@ -574,6 +579,8 @@ export class WeaponSystem {
       this.pendingCasingWeapon = null;
       this.cycleImpulseTimer = 0;
       this.cycleImpulseWeapon = null;
+      this.cycleImpulseDuration = 0;
+      this.cycleImpulseDuration = 0;
       this.hideKnifeTrail();
     }
   }
@@ -738,6 +745,7 @@ export class WeaponSystem {
     this.pendingCasingWeapon = null;
     this.cycleImpulseTimer = 0;
     this.cycleImpulseWeapon = null;
+    this.cycleImpulseDuration = 0;
     this.kickBackZ = 0;
     this.kickRotX = 0;
     this.kickYaw = 0;
@@ -770,6 +778,7 @@ export class WeaponSystem {
     this.pendingCasingWeapon = null;
     this.cycleImpulseTimer = 0;
     this.cycleImpulseWeapon = null;
+    this.cycleImpulseDuration = 0;
     this.kickBackZ = 0;
     this.kickRotX = 0;
     this.kickYaw = 0;
@@ -851,6 +860,7 @@ export class WeaponSystem {
     this.pendingCasingWeapon = null;
     this.cycleImpulseTimer = 0;
     this.cycleImpulseWeapon = null;
+    this.cycleImpulseDuration = 0;
     this.isReloading = true;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
@@ -889,6 +899,7 @@ export class WeaponSystem {
     this.pendingCasingWeapon = null;
     this.cycleImpulseTimer = 0;
     this.cycleImpulseWeapon = null;
+    this.cycleImpulseDuration = 0;
     this.lastHitMarker = null;
     this.spreadBloom = 0;
     this.kickBackZ = 0;
@@ -954,6 +965,7 @@ export class WeaponSystem {
       if (this.cycleImpulseTimer === 0 && this.cycleImpulseWeapon) {
         const w = this.cycleImpulseWeapon;
         this.cycleImpulseWeapon = null;
+        this.cycleImpulseDuration = 0;
         if (this.viewModelVisible && this.activeId === w && !this.isReloading) {
           if (w === 'shotgun') {
             this.kickBackZ = Math.min(0.16, this.kickBackZ + 0.032);
@@ -1130,6 +1142,11 @@ export class WeaponSystem {
     if (feel.boltCyclePulseAtSec > 0) {
       this.cycleImpulseTimer = feel.boltCyclePulseAtSec;
       this.cycleImpulseWeapon = cfg.id;
+      this.cycleImpulseDuration = feel.boltCyclePulseAtSec;
+    } else if (cfg.id === 'ak47' || cfg.id === 'smg') {
+      this.cycleImpulseTimer = cfg.id === 'ak47' ? 0.12 : 0.08;
+      this.cycleImpulseWeapon = cfg.id;
+      this.cycleImpulseDuration = this.cycleImpulseTimer;
     }
 
     this.performHitscan(cfg, feel);
@@ -1953,6 +1970,24 @@ export class WeaponSystem {
     this.kickRoll *= Math.exp(-20 * dt);
     this.equipDrop *= Math.exp(-12 * dt);
 
+    if (this.cycleImpulseDuration > 0 && this.cycleImpulseTimer >= 0) {
+      const progress = this.cycleImpulseDuration > 0
+        ? 1 - (this.cycleImpulseTimer / this.cycleImpulseDuration)
+        : 1;
+      const cycle = Math.sin(Math.max(0, Math.min(1, progress)) * Math.PI);
+      if (this.activeId === 'ak47' && rig.boltPart) {
+        rig.boltPart.position.z = 0.03 - cycle * 0.028;
+      } else if (this.activeId === 'smg' && rig.chargePart) {
+        rig.chargePart.position.z = 0.09 - cycle * 0.026;
+      } else if (this.activeId === 'shotgun' && rig.pumpPart) {
+        rig.pumpPart.position.z = 0.25 - cycle * 0.052;
+      }
+    } else {
+      if (rig.boltPart) rig.boltPart.position.z = 0.03;
+      if (rig.chargePart) rig.chargePart.position.z = 0.09;
+      if (rig.pumpPart) rig.pumpPart.position.z = 0.25;
+    }
+
     // Knife slash / stab / equip draw twist
     let slashOffX = 0;
     let slashOffY = 0;
@@ -2417,7 +2452,7 @@ export class WeaponSystem {
       const root = new TransformNode('vm_shotgun', this.scene);
       root.parent = this.weaponPivot;
 
-      this.addPart(root, 'sg_recv', { width: 0.05, height: 0.068, depth: 0.23 }, new Vector3(0, 0, 0), gunmetal);
+      this.addPart(root, 'sg_recv', { width: 0.058, height: 0.078, depth: 0.23 }, new Vector3(0, 0, 0), gunmetal);
       this.addPart(root, 'sg_eject_port', { width: 0.006, height: 0.022, depth: 0.068 }, new Vector3(0.025, 0.01, 0.02), steelSilver);
       this.addPart(root, 'sg_trig_guard', { width: 0.012, height: 0.024, depth: 0.045 }, new Vector3(0, -0.042, -0.04), gunmetal);
       this.addCylinder(root, 'sg_barrel', 0.48, 0.028, new Vector3(0, 0.022, 0.35), Math.PI / 2, steelSilver);
@@ -2441,7 +2476,7 @@ export class WeaponSystem {
         this.addCylinder(root, `sg_saddle_brass_${s}`, 0.01, 0.015, new Vector3(-0.034, -0.008, sz), 0, this.brassMaterial);
       }
       // Ribbed tactical pump forend
-      this.addPart(root, 'sg_pump_core', { width: 0.048, height: 0.042, depth: 0.165 }, new Vector3(0, -0.012, 0.25), polymer);
+      const sgPumpCore = this.addPart(root, 'sg_pump_core', { width: 0.052, height: 0.046, depth: 0.178 }, new Vector3(0, -0.012, 0.25), polymer);
       for (let i = 0; i < 5; i++) {
         this.addPart(
           root,
@@ -2481,6 +2516,7 @@ export class WeaponSystem {
         hipPos: new Vector3(0.21, -0.19, 0.41),
         adsPos: new Vector3(0, -0.05, 0.28),
         adsRot: Vector3.Zero(),
+        pumpPart: sgPumpCore,
       });
     }
 
@@ -2500,7 +2536,7 @@ export class WeaponSystem {
           gunmetal
         );
       }
-      this.addPart(root, 'ak_bolt_handle', { width: 0.024, height: 0.01, depth: 0.028 }, new Vector3(0.03, 0.018, 0.03), steelSilver);
+      const akBoltHandle = this.addPart(root, 'ak_bolt_handle', { width: 0.024, height: 0.01, depth: 0.028 }, new Vector3(0.03, 0.018, 0.03), steelSilver);
       this.addCylinder(root, 'ak_bolt_knob', 0.014, 0.013, new Vector3(0.041, 0.018, 0.03), 0, gunmetal);
       this.addPart(root, 'ak_trig_guard', { width: 0.012, height: 0.024, depth: 0.044 }, new Vector3(0, -0.04, -0.04), gunmetal);
       // Iconic walnut handguard & full stock
@@ -2570,6 +2606,7 @@ export class WeaponSystem {
         hipPos: new Vector3(0.21, -0.19, 0.42),
         adsPos: new Vector3(0, -0.08, 0.28),
         adsRot: Vector3.Zero(),
+        boltPart: akBoltHandle,
       });
     }
 
@@ -2578,10 +2615,10 @@ export class WeaponSystem {
       const root = new TransformNode('vm_smg', this.scene);
       root.parent = this.weaponPivot;
 
-      this.addPart(root, 'smg_upper', { width: 0.044, height: 0.056, depth: 0.26 }, new Vector3(0, 0.014, 0.03), carbonFiber);
-      this.addPart(root, 'smg_lower_shroud', { width: 0.042, height: 0.064, depth: 0.13 }, new Vector3(0, -0.024, 0.095), polymer);
+      this.addPart(root, 'smg_upper', { width: 0.038, height: 0.048, depth: 0.24 }, new Vector3(0, 0.014, 0.03), carbonFiber);
+      this.addPart(root, 'smg_lower_shroud', { width: 0.036, height: 0.058, depth: 0.12 }, new Vector3(0, -0.024, 0.095), polymer);
       this.addPart(root, 'smg_rail_top', { width: 0.022, height: 0.007, depth: 0.22 }, new Vector3(0, 0.044, 0.03), steelSilver);
-      this.addPart(root, 'smg_charge_h', { width: 0.022, height: 0.009, depth: 0.018 }, new Vector3(-0.026, 0.026, 0.09), steelSilver);
+      const smgChargeHandle = this.addPart(root, 'smg_charge_h', { width: 0.022, height: 0.009, depth: 0.018 }, new Vector3(-0.026, 0.026, 0.09), steelSilver);
       this.addPart(root, 'smg_foregrip', { width: 0.024, height: 0.068, depth: 0.028 }, new Vector3(0, -0.068, 0.14), polymer, new Vector3(0.16, 0, 0));
       this.addCylinder(root, 'smg_barrel', 0.12, 0.02, new Vector3(0, 0.008, 0.21), Math.PI / 2, steelSilver);
       this.addCylinder(root, 'smg_comp', 0.062, 0.032, new Vector3(0, 0.008, 0.27), Math.PI / 2, gunmetal);
@@ -2597,6 +2634,7 @@ export class WeaponSystem {
       this.addPart(root, 'smg_opt_r', { width: 0.005, height: 0.024, depth: 0.036 }, new Vector3(0.013, 0.066, 0.02), polymer);
       this.addPart(root, 'smg_opt_top', { width: 0.032, height: 0.005, depth: 0.036 }, new Vector3(0, 0.08, 0.02), gunmetal);
       this.addPart(root, 'smg_opt_glass', { width: 0.022, height: 0.02, depth: 0.003 }, new Vector3(0, 0.066, 0.02), holoGlass);
+      this.addPart(root, 'smg_opt_reflection', { width: 0.006, height: 0.004, depth: 0.004 }, new Vector3(-0.006, 0.073, 0.023), weaponLightLens);
 
       const dot = MeshBuilder.CreateSphere('smg_tritium', { diameter: 0.004 }, this.scene);
       dot.position = new Vector3(0, 0.066, 0.02);
@@ -2621,6 +2659,7 @@ export class WeaponSystem {
         hipPos: new Vector3(0.2, -0.18, 0.42),
         adsPos: new Vector3(0, -0.066, 0.3),
         adsRot: Vector3.Zero(),
+        chargePart: smgChargeHandle,
       });
     }
 
@@ -2633,8 +2672,9 @@ export class WeaponSystem {
       this.addPart(root, 'snp_recv', { width: 0.046, height: 0.044, depth: 0.24 }, new Vector3(0, 0.026, 0.02), gunmetal);
       this.addPart(root, 'snp_bolt_arm', { width: 0.028, height: 0.009, depth: 0.01 }, new Vector3(0.032, 0.022, -0.02), steelSilver, new Vector3(0, 0, -0.35));
       this.addCylinder(root, 'snp_bolt_knob', 0.016, 0.018, new Vector3(0.046, 0.015, -0.02), 0, gunmetal);
-      this.addCylinder(root, 'snp_barrel', 0.56, 0.032, new Vector3(0, 0.016, 0.44), Math.PI / 2, steelSilver);
-      this.addCylinder(root, 'snp_brake', 0.11, 0.046, new Vector3(0, 0.016, 0.75), Math.PI / 2, gunmetal);
+      this.addCylinder(root, 'snp_barrel', 0.48, 0.028, new Vector3(0, 0.016, 0.40), Math.PI / 2, steelSilver);
+      this.addCylinder(root, 'snp_suppressor', 0.20, 0.046, new Vector3(0, 0.016, 0.67), Math.PI / 2, gunmetal);
+      this.addCylinder(root, 'snp_brake', 0.07, 0.049, new Vector3(0, 0.016, 0.78), Math.PI / 2, gunmetal);
       for (const bz of [0.71, 0.75, 0.79]) {
         this.addPart(root, `snp_brake_ring_${bz}`, { width: 0.05, height: 0.05, depth: 0.009 }, new Vector3(0, 0.016, bz), steelSilver);
       }
@@ -2650,7 +2690,7 @@ export class WeaponSystem {
 
       this.addPart(root, 'snp_scope_base', { width: 0.036, height: 0.02, depth: 0.16 }, new Vector3(0, 0.054, 0.04), polymer);
       this.addPart(root, 'snp_scope_rings', { width: 0.042, height: 0.028, depth: 0.09 }, new Vector3(0, 0.074, 0.04), gunmetal);
-      this.addCylinder(root, 'snp_scope_tube', 0.168, 0.034, new Vector3(0, 0.092, 0.04), Math.PI / 2, carbonFiber);
+      const snpScopeTube = this.addCylinder(root, 'snp_scope_tube', 0.168, 0.038, new Vector3(0, 0.092, 0.04), Math.PI / 2, carbonFiber);
       this.addCylinder(root, 'snp_scope_obj', 0.038, 0.054, new Vector3(0, 0.092, 0.146), Math.PI / 2, scopeTube);
       this.addCylinder(root, 'snp_scope_obj_lip', 0.01, 0.06, new Vector3(0, 0.092, 0.168), Math.PI / 2, gunmetal);
       this.addCylinder(root, 'snp_scope_oc', 0.034, 0.048, new Vector3(0, 0.092, -0.066), Math.PI / 2, scopeTube);
@@ -2675,6 +2715,7 @@ export class WeaponSystem {
         hipPos: new Vector3(0.22, -0.2, 0.45),
         adsPos: new Vector3(0, -0.092, 0.3),
         adsRot: Vector3.Zero(),
+        opticPart: snpScopeTube,
       });
     }
 

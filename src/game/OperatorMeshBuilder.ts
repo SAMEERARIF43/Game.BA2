@@ -732,6 +732,24 @@ export function buildOperatorRig(
       new Vector3(-0.15, 0.57, vestDepth * 0.5 + 0.038),
       palette.gunLightMat
     );
+    for (const side of [-1, 1] as const) {
+      addDecorBox(
+        upperBodyPivot,
+        `op_shoulderArmor_${id}_${side}`,
+        { width: 0.13, height: 0.16, depth: 0.24 },
+        new Vector3(side * 0.35, 0.66, 0.02),
+        palette.plateMat,
+        new Vector3(0, 0, side * -0.12)
+      );
+      addDecorBox(
+        upperBodyPivot,
+        `op_shoulderStrap_${id}_${side}`,
+        { width: 0.038, height: 0.22, depth: 0.035 },
+        new Vector3(side * 0.18, 0.58, vestDepth * 0.5 + 0.052),
+        palette.gunMat,
+        new Vector3(0, 0, side * -0.16)
+      );
+    }
   } else if (characterId === 'vanguard') {
     // Light agility collar strap + sleek forearm tac-pad
     addDecorBox(
@@ -749,6 +767,23 @@ export function buildOperatorRig(
       palette.visorMat,
       new Vector3(0.06, 0.78, 0)
     );
+    for (const side of [-1, 1] as const) {
+      addDecorBox(
+        upperBodyPivot,
+        `op_vPlate_${id}_${side}`,
+        { width: 0.095, height: 0.18, depth: 0.045 },
+        new Vector3(side * 0.19, 0.49, vestDepth * 0.5 + 0.045),
+        palette.plateMat,
+        new Vector3(0, 0, side * -0.1)
+      );
+      addDecorBox(
+        upperBodyPivot,
+        `op_vVisorRail_${id}_${side}`,
+        { width: 0.018, height: 0.09, depth: 0.052 },
+        new Vector3(side * 0.14, 0.935, 0.176),
+        palette.gunLightMat
+      );
+    }
   } else if (characterId === 'breacher') {
     // High heavy ballistic blast collar + breaching battering cylinder on back + armor rivets
     addDecorBox(
@@ -758,6 +793,16 @@ export function buildOperatorRig(
       new Vector3(0, 0.715, 0),
       palette.heavyArmorMat
     );
+    for (const side of [-1, 1] as const) {
+      addDecorBox(
+        upperBodyPivot,
+        `op_breacherCollar_${id}_${side}`,
+        { width: 0.18, height: 0.14, depth: 0.22 },
+        new Vector3(side * 0.22, 0.64, 0.01),
+        palette.heavyArmorMat,
+        new Vector3(0, 0, side * -0.18)
+      );
+    }
     addDecorCyl(
       upperBodyPivot,
       `op_ram_${id}`,
@@ -957,6 +1002,20 @@ export function buildOperatorRig(
     );
     addDecorBox(
       upperBodyPivot,
+      `op_visorGlint_${id}`,
+      { width: 0.075, height: 0.014, depth: 0.064 },
+      new Vector3(-0.105, 0.932, 0.199),
+      palette.visorMat
+    );
+    addDecorBox(
+      upperBodyPivot,
+      `op_faceplateReinforcement_${id}`,
+      { width: 0.19, height: 0.045, depth: 0.08 },
+      new Vector3(0, 0.875, 0.205),
+      palette.gunLightMat
+    );
+    addDecorBox(
+      upperBodyPivot,
       `op_capCrown_${id}`,
       { width: 0.305, height: 0.1, depth: 0.315 },
       new Vector3(0, 1.025, -0.01),
@@ -1056,6 +1115,20 @@ export function buildOperatorRig(
     );
     addDecorBox(
       upperBodyPivot,
+      `op_visorGlint_${id}`,
+      { width: 0.075, height: 0.014, depth: 0.064 },
+      new Vector3(-0.105, 0.932, 0.199),
+      palette.visorMat
+    );
+    addDecorBox(
+      upperBodyPivot,
+      `op_faceplateReinforcement_${id}`,
+      { width: 0.19, height: 0.045, depth: 0.08 },
+      new Vector3(0, 0.875, 0.205),
+      palette.gunLightMat
+    );
+    addDecorBox(
+      upperBodyPivot,
       `op_mandible_${id}`,
       { width: 0.32, height: 0.145, depth: 0.14 },
       new Vector3(0, 0.82, 0.13),
@@ -1135,6 +1208,23 @@ export function buildOperatorRig(
       { width: 0.24, height: 0.12, depth: 0.075 },
       new Vector3(0, 0.815, 0.148),
       palette.plateMat
+    );
+    for (const gx of [-0.21, -0.105, 0.105, 0.21]) {
+      addDecorBox(
+        upperBodyPivot,
+        `op_ghillieLayer_${id}_${gx}`,
+        { width: 0.105, height: 0.028, depth: 0.42 },
+        new Vector3(gx, 0.74, -0.02),
+        palette.odMat,
+        new Vector3(0.12, 0, gx * 0.45)
+      );
+    }
+    addDecorBox(
+      upperBodyPivot,
+      `op_opticGlint_${id}`,
+      { width: 0.018, height: 0.018, depth: 0.012 },
+      new Vector3(0.09, 0.943, 0.213),
+      palette.visorMat
     );
   }
 

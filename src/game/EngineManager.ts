@@ -57,6 +57,7 @@ import {
   normalizeGunId,
   normalizeKnifeCharmId,
   normalizeTacticalEquipmentId,
+  resolveAtomicRespawnLoadout,
   resolveRespawnTacticalEquipment,
 } from './loadoutRules';
 import {
@@ -284,6 +285,7 @@ export class EngineManager {
   private matchEndXpAwarded = false;
 
   private selectedCharacterId: CharacterId;
+  private queuedCharacterId: CharacterId;
   private showcasePivot: TransformNode | null = null;
   private showcasePalette: OperatorPalette | null = null;
   private showcaseRig: OperatorRig | null = null;
@@ -352,6 +354,7 @@ export class EngineManager {
     this.canvas = canvas;
     this.settings = { ...initialSettings };
     this.selectedCharacterId = normalizeCharacterId(initialSettings.selectedCharacterId);
+    this.queuedCharacterId = this.selectedCharacterId;
     this.equippedTacticalId = normalizeTacticalEquipmentId(initialSettings.tacticalEquipmentId);
     this.queuedTacticalId = this.equippedTacticalId;
     this.tacticalCharges = TACTICAL_EQUIPMENT[this.equippedTacticalId].chargesPerSpawn;
@@ -1099,7 +1102,7 @@ export class EngineManager {
 
   public handleNetworkRespawn(pos: { x: number; y: number; z: number; rotY: number }): void {
     this.resetPlayerForLife(new Vector3(pos.x, pos.y + 0.95, pos.z), pos.rotY);
-    this.weapons.applyQueuedGunOnRespawn();
+    this.applyQueuedCharacterAndGunOnRespawn();
     this.weapons.setViewModelVisible(true);
     this.lastMoveSendTime = 0;
     this.emitHudState(true);
@@ -1205,6 +1208,7 @@ export class EngineManager {
       }
     }
     const nextChar = normalizeCharacterId(settings.selectedCharacterId);
+    this.queuedCharacterId = nextChar;
     if (nextChar !== this.selectedCharacterId) {
       this.selectedCharacterId = nextChar;
       this.rebuildMenuShowcaseRig();
@@ -1870,6 +1874,7 @@ export class EngineManager {
     equipSignatureGun = true
   ): { characterId: CharacterId; signatureGunId: GunId | null; switchedImmediately: boolean } {
     const normalized = normalizeCharacterId(id);
+    this.queuedCharacterId = normalized;
     if (normalized !== this.selectedCharacterId) {
       this.selectedCharacterId = normalized;
       this.rebuildMenuShowcaseRig();
@@ -1903,6 +1908,22 @@ export class EngineManager {
       signatureGunId: outcome.signatureGunId,
       switchedImmediately: outcome.gunOutcome?.switchedImmediately ?? false,
     };
+  }
+
+  public applyQueuedCharacterAndGunOnRespawn(): void {
+    const nextCharacterId = normalizeCharacterId(this.queuedCharacterId, this.selectedCharacterId);
+    const resolved = resolveAtomicRespawnLoadout(nextCharacterId, {
+      equippedGunId: this.weapons.getEquippedGunId(),
+      queuedGunId: this.weapons.getQueuedGunId(),
+      activeSlot: this.weapons.getActiveSlot(),
+    });
+    const nextCharacter = resolved.characterId;
+    const characterChanged = nextCharacterId !== this.selectedCharacterId;
+    if (characterChanged) {
+      this.selectedCharacterId = nextCharacter;
+      this.rebuildMenuShowcaseRig();
+    }
+    this.weapons.applyQueuedGunOnRespawn();
   }
 
   public getSelectedCharacterId(): CharacterId {
@@ -2038,7 +2059,7 @@ export class EngineManager {
       this.botManager.resetBotsForNewRound();
       const spawn = def.blueSpawns[0] ?? new Vector3(0, 1, -20);
       this.resetPlayerForLife(spawn, 0);
-      this.weapons.applyQueuedGunOnRespawn();
+      this.applyQueuedCharacterAndGunOnRespawn();
       this.weapons.resetForNewMatch();
       this.weapons.setViewModelVisible(true);
       this.lastBombPhase = 'unplanted';
@@ -2142,7 +2163,7 @@ export class EngineManager {
     const spawn = this.botManager.pickBestSpawn('blue', 'player');
     const toCenterYaw = Math.atan2(-spawn.x, -spawn.z);
     this.resetPlayerForLife(spawn, toCenterYaw);
-    this.weapons.applyQueuedGunOnRespawn();
+    this.applyQueuedCharacterAndGunOnRespawn();
     this.weapons.setViewModelVisible(true);
     this.player.setCanControl(true);
     this.player.requestPointerLock();

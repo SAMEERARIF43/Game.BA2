@@ -169,6 +169,16 @@ export function resolveRespawnLoadout(loadout: LoadoutSelectionState): LoadoutSe
   };
 }
 
+export function resolveAtomicRespawnLoadout(
+  characterId: CharacterId,
+  loadout: LoadoutSelectionState
+): { characterId: CharacterId; loadout: LoadoutSelectionState } {
+  return {
+    characterId: normalizeCharacterId(characterId),
+    loadout: resolveRespawnLoadout(loadout),
+  };
+}
+
 export function toggleLoadoutSlot(currentSlot: 1 | 2): 1 | 2 {
   return currentSlot === 1 ? 2 : 1;
 }
