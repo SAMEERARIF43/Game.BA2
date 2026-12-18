@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { EngineManager, InitProgressState } from '../game/EngineManager';
+import type { EngineManager, InitProgressState } from '../game/EngineManager';
+import { CHARACTER_REGISTRY } from '../shared/loadoutRegistry';
+import { EngineCommandBuffer } from './engineCommandBuffer';
 import {
   BOMB_ROUND_DURATION_SEC,
   BOMB_ROUNDS_TO_WIN,
@@ -189,10 +191,16 @@ export function useMatchMachine() {
     })
   );
 
+  const autostartAtMount =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('autostart') === '1';
+  const needsImmediate3DAtMount =
+    state.status === 'offline_paused' || (autostartAtMount && state.status === 'menu');
+
   const [initProgress, setInitProgress] = useState<InitProgressState>({
-    active: true,
-    progress: 12,
-    stage: 'Initializing 3D viewport',
+    active: needsImmediate3DAtMount,
+    progress: needsImmediate3DAtMount ? 12 : 0,
+    stage: needsImmediate3DAtMount ? 'Loading 3D tactical engine' : '',
   });
   const [connectStage, setConnectStage] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -202,6 +210,16 @@ export function useMatchMachine() {
   const stateRef = useRef<MatchMachineState>(state);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<EngineManager | null>(null);
+  const engineBufferRef = useRef<EngineCommandBuffer<EngineManager>>(
+    new EngineCommandBuffer<EngineManager>()
+  );
+  const engineInitSettledRef = useRef(false);
+  const showMatchInitOverlayRef = useRef(needsImmediate3DAtMount);
+  const latestInitProgressRef = useRef<InitProgressState>({
+    active: needsImmediate3DAtMount,
+    progress: needsImmediate3DAtMount ? 12 : 0,
+    stage: needsImmediate3DAtMount ? 'Loading 3D tactical engine' : '',
+  });
   const networkRef = useRef<NetworkManager | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const identityTokenRef = useRef<string | null>(loadPlayerIdentity()?.token ?? null);
@@ -259,10 +277,12 @@ export function useMatchMachine() {
     };
   }, []);
 
-  // Initialize Babylon EngineManager and Colyseus NetworkManager once on mount
+  // Initialize Colyseus NetworkManager immediately and lazy-load Babylon EngineManager
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let disposed = false;
+    const engineBuffer = engineBufferRef.current;
 
     const network = new NetworkManager({
       onStateUpdate: (snapshot, epoch) => {
@@ -280,25 +300,29 @@ export function useMatchMachine() {
         if (prevStatus === 'mp_connecting' && isActiveMultiplayerStatus(nextState.status)) {
           navigateToRoute(deriveActiveRoute(nextState));
         }
-        engineRef.current?.syncMultiplayerState(snapshot);
+        if (snapshot.phase === 'playing' && !engineInitSettledRef.current) {
+          showMatchInitOverlayRef.current = true;
+          setInitProgress(latestInitProgressRef.current);
+        }
+        engineBuffer.dispatch((engine) => engine.syncMultiplayerState(snapshot), 'syncMultiplayerState');
       },
       onRemoteFire: (event) => {
-        engineRef.current?.handleRemoteFire(event);
+        engineBuffer.dispatch((engine) => engine.handleRemoteFire(event));
       },
       onHitConfirm: (event) => {
-        engineRef.current?.handleNetworkHitConfirm(event);
+        engineBuffer.dispatch((engine) => engine.handleNetworkHitConfirm(event));
       },
       onPlayerDamaged: (event) => {
-        engineRef.current?.handleNetworkDamaged(event);
+        engineBuffer.dispatch((engine) => engine.handleNetworkDamaged(event));
       },
       onPlayerRespawn: (pos) => {
-        engineRef.current?.handleNetworkRespawn(pos);
+        engineBuffer.dispatch((engine) => engine.handleNetworkRespawn(pos));
       },
       onKillFeed: (event) => {
-        engineRef.current?.handleNetworkKillFeed(event);
+        engineBuffer.dispatch((engine) => engine.handleNetworkKillFeed(event));
       },
       onTeamPing: (event) => {
-        engineRef.current?.handleNetworkPing(event);
+        engineBuffer.dispatch((engine) => engine.handleNetworkPing(event));
       },
       onChatUpdate: (messages) => {
         setChatMessages(messages);
@@ -330,55 +354,11 @@ export function useMatchMachine() {
         setChatOpen(false);
         setChatMessages([]);
         navigateToRoute(deriveActiveRoute(nextState));
-        engineRef.current?.returnToMenu();
+        engineBuffer.dispatch((engine) => engine.returnToMenu());
       },
     });
     networkRef.current = network;
 
-    const manager = new EngineManager(canvas, stateRef.current.settings, {
-      onHudUpdate: (nextHud) => {
-        dispatchAction({ type: 'HUD_UPDATED', hud: nextHud });
-      },
-      onContextLost: (lost) => {
-        dispatchAction({ type: 'SET_CONTEXT_LOST', lost });
-      },
-      onInitProgress: (nextProgress) => {
-        setInitProgress(nextProgress);
-      },
-      onMultiplayerShot: (payload) => {
-        networkRef.current?.sendFire(payload);
-      },
-      onMultiplayerMove: (x, y, z, rotY, pitch, weaponId, characterId, stance) => {
-        networkRef.current?.sendMove(x, y, z, rotY, pitch, weaponId, characterId, stance);
-      },
-      onMultiplayerPing: (payload) => {
-        networkRef.current?.sendPing(payload);
-      },
-      onGunPersistedChange: (gunId) => {
-        networkRef.current?.selectLoadout(gunId);
-        const saved = savePersistedSettings({
-          ...stateRef.current.settings,
-          selectedGunId: gunId,
-        });
-        dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
-      },
-      onChatOpenChange: (open, channel) => {
-        setChatOpen(open);
-        if (open) {
-          const activeMode =
-            stateRef.current.lobbySnapshot?.mode ??
-            normalizeGameMode(stateRef.current.settings.selectedGameMode, 'tdm');
-          setChatChannel(activeMode === 'ffa' ? 'all' : channel);
-        }
-      },
-      onMultiplayerBombInteract: (holding) => {
-        networkRef.current?.sendBombInteract(holding);
-      },
-      onMultiplayerRespawnRequest: (gunId) => {
-        networkRef.current?.requestRespawn(gunId);
-      },
-    });
-    engineRef.current = manager;
     registerUiAudioHandler((cue) => {
       engineRef.current?.playUiAudioCue(cue);
     });
@@ -398,7 +378,7 @@ export function useMatchMachine() {
       const isToggle =
         interactive.getAttribute('role') === 'switch' ||
         interactive.getAttribute('aria-pressed') !== null;
-      manager.playUiAudioCue(isToggle ? 'toggle' : 'click');
+      engineRef.current?.playUiAudioCue(isToggle ? 'toggle' : 'click');
     };
     document.addEventListener('click', onDocumentClick);
 
@@ -408,7 +388,8 @@ export function useMatchMachine() {
         ? new URLSearchParams(window.location.search).get('autostart')
         : null;
     if (stateRef.current.status === 'offline_paused') {
-      manager.startMatch(stateRef.current.selectedMapId, false);
+      const initialMapId = stateRef.current.selectedMapId;
+      engineBuffer.dispatch((engine) => engine.startMatch(initialMapId, false), 'startMatch');
     } else if (autostartParam === '1' && stateRef.current.status === 'menu') {
       const mapId = stateRef.current.selectedMapId;
       const mode: GameMode = normalizeGameMode(stateRef.current.settings.selectedGameMode, 'tdm');
@@ -420,17 +401,93 @@ export function useMatchMachine() {
         startActive: true,
       });
       if (nextState.status === 'offline_playing') {
-        manager.startMatch(mapId, false, { mode, startActive: true });
+        engineBuffer.dispatch(
+          (engine) => engine.startMatch(mapId, false, { mode, startActive: true }),
+          'startMatch'
+        );
       }
     }
 
+    void import('../game/EngineManager')
+      .then(({ EngineManager: EngineManagerCtor }) => {
+        if (disposed) return;
+
+        const manager = new EngineManagerCtor(canvas, stateRef.current.settings, {
+          onHudUpdate: (nextHud) => {
+            dispatchAction({ type: 'HUD_UPDATED', hud: nextHud });
+          },
+          onContextLost: (lost) => {
+            dispatchAction({ type: 'SET_CONTEXT_LOST', lost });
+          },
+          onInitProgress: (nextProgress) => {
+            if (disposed) return;
+            latestInitProgressRef.current = nextProgress;
+            if (!nextProgress.active) {
+              engineInitSettledRef.current = true;
+              showMatchInitOverlayRef.current = false;
+              setInitProgress(nextProgress);
+            } else if (showMatchInitOverlayRef.current) {
+              setInitProgress(nextProgress);
+            }
+          },
+          onMultiplayerShot: (payload) => {
+            networkRef.current?.sendFire(payload);
+          },
+          onMultiplayerMove: (x, y, z, rotY, pitch, weaponId, characterId, stance) => {
+            networkRef.current?.sendMove(x, y, z, rotY, pitch, weaponId, characterId, stance);
+          },
+          onMultiplayerPing: (payload) => {
+            networkRef.current?.sendPing(payload);
+          },
+          onGunPersistedChange: (gunId) => {
+            networkRef.current?.selectLoadout(gunId);
+            const saved = savePersistedSettings({
+              ...stateRef.current.settings,
+              selectedGunId: gunId,
+            });
+            dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
+          },
+          onChatOpenChange: (open, channel) => {
+            setChatOpen(open);
+            if (open) {
+              const activeMode =
+                stateRef.current.lobbySnapshot?.mode ??
+                normalizeGameMode(stateRef.current.settings.selectedGameMode, 'tdm');
+              setChatChannel(activeMode === 'ffa' ? 'all' : channel);
+            }
+          },
+          onMultiplayerBombInteract: (holding) => {
+            networkRef.current?.sendBombInteract(holding);
+          },
+          onMultiplayerRespawnRequest: (gunId) => {
+            networkRef.current?.requestRespawn(gunId);
+          },
+        });
+
+        if (disposed) {
+          manager.dispose();
+          return;
+        }
+        engineRef.current = manager;
+        engineBuffer.attach(manager);
+      })
+      .catch(() => {
+        if (!disposed) {
+          engineInitSettledRef.current = true;
+          showMatchInitOverlayRef.current = false;
+          setInitProgress({ active: false, progress: 100, stage: 'Ready' });
+        }
+      });
+
     return () => {
+      disposed = true;
       document.removeEventListener('click', onDocumentClick);
       registerUiAudioHandler(null);
       clearNoticeTimer();
       void network.leaveRoom();
       networkRef.current = null;
-      manager.dispose();
+      engineBuffer.detach();
+      engineRef.current?.dispose();
       engineRef.current = null;
     };
   }, [clearNoticeTimer, dispatchAction]);
@@ -457,9 +514,19 @@ export function useMatchMachine() {
       }
 
       if (nextRoute.view === 'play') {
-        engineRef.current?.startMatch(nextRoute.mapId, false);
+        if (!engineInitSettledRef.current) {
+          showMatchInitOverlayRef.current = true;
+          setInitProgress(latestInitProgressRef.current);
+        }
+        engineBufferRef.current.dispatch(
+          (engine) => engine.startMatch(nextRoute.mapId, false),
+          'startMatch'
+        );
       } else {
-        engineRef.current?.previewMap(nextState.selectedMapId);
+        engineBufferRef.current.dispatch(
+          (engine) => engine.previewMap(nextState.selectedMapId),
+          'previewMap'
+        );
       }
     };
 
@@ -470,9 +537,15 @@ export function useMatchMachine() {
   // Sync 3D operator showcase visibility strictly to 'menu' state
   const isMenu = state.status === 'menu';
   useEffect(() => {
-    engineRef.current?.setMenuShowcaseVisible(isMenu);
+    engineBufferRef.current.dispatch(
+      (engine) => engine.setMenuShowcaseVisible(isMenu),
+      'setMenuShowcaseVisible'
+    );
     if (!isMenu) {
-      engineRef.current?.setMenuShowcaseFocus('gun', 0);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.setMenuShowcaseFocus('gun', 0),
+        'setMenuShowcaseFocus'
+      );
     }
   }, [isMenu]);
 
@@ -496,11 +569,33 @@ export function useMatchMachine() {
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
   }, []);
 
+  const activatePendingMatchOverlay = useCallback((requestLock: boolean) => {
+    if (!engineInitSettledRef.current) {
+      showMatchInitOverlayRef.current = true;
+      setInitProgress((prev) =>
+        prev.active
+          ? prev
+          : {
+              active: true,
+              progress: latestInitProgressRef.current.progress || 12,
+              stage: latestInitProgressRef.current.stage || 'Loading 3D tactical engine',
+            }
+      );
+    }
+    if (requestLock && !engineRef.current && canvasRef.current) {
+      try {
+        canvasRef.current.requestPointerLock();
+      } catch {
+        // Browser may reject pointer lock before canvas is interactive
+      }
+    }
+  }, []);
+
   const updateSettings = useCallback(
     (next: GameSettings) => {
       const saved = savePersistedSettings(next);
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
-      engineRef.current?.updateSettings(saved);
+      engineBufferRef.current.dispatch((engine) => engine.updateSettings(saved), 'updateSettings');
       scheduleLoadoutSync(saved);
     },
     [dispatchAction, scheduleLoadoutSync]
@@ -510,7 +605,7 @@ export function useMatchMachine() {
     (callsign: string) => {
       const saved = savePersistedSettings({ ...stateRef.current.settings, callsign });
       dispatchAction({ type: 'SETTINGS_UPDATED', settings: saved });
-      engineRef.current?.updateSettings(saved);
+      engineBufferRef.current.dispatch((engine) => engine.updateSettings(saved), 'updateSettings');
       scheduleLoadoutSync(saved);
     },
     [dispatchAction, scheduleLoadoutSync]
@@ -519,7 +614,7 @@ export function useMatchMachine() {
   const resetSettings = useCallback(() => {
     const reset = resetPersistedSettings();
     dispatchAction({ type: 'SETTINGS_UPDATED', settings: reset });
-    engineRef.current?.updateSettings(reset);
+    engineBufferRef.current.dispatch((engine) => engine.updateSettings(reset), 'updateSettings');
     scheduleLoadoutSync(reset);
   }, [dispatchAction, scheduleLoadoutSync]);
 
@@ -537,8 +632,12 @@ export function useMatchMachine() {
     });
     if (nextState.status !== 'offline_playing') return;
     navigateToRoute(deriveActiveRoute(nextState));
-    engineRef.current?.startMatch(mapId, true, { mode });
-  }, [dispatchAction]);
+    activatePendingMatchOverlay(true);
+    engineBufferRef.current.dispatch(
+      (engine) => engine.startMatch(mapId, true, { mode }),
+      'startMatch'
+    );
+  }, [activatePendingMatchOverlay, dispatchAction]);
 
   const openCustomMatch = useCallback(() => {
     const nextState = dispatchAction({ type: 'OPEN_CUSTOM_MATCH' });
@@ -557,7 +656,7 @@ export function useMatchMachine() {
       const prevStatus = stateRef.current.status;
       if (prevStatus !== 'menu' && prevStatus !== 'maps') return;
       dispatchAction({ type: 'PREVIEW_MAP', mapId });
-      engineRef.current?.previewMap(mapId);
+      engineBufferRef.current.dispatch((engine) => engine.previewMap(mapId), 'previewMap');
     },
     [dispatchAction]
   );
@@ -576,9 +675,13 @@ export function useMatchMachine() {
       });
       if (nextState.status !== 'offline_playing') return;
       navigateToRoute(deriveActiveRoute(nextState));
-      engineRef.current?.startMatch(mapId, true, { mode });
+      activatePendingMatchOverlay(true);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.startMatch(mapId, true, { mode }),
+        'startMatch'
+      );
     },
-    [dispatchAction]
+    [activatePendingMatchOverlay, dispatchAction]
   );
 
   const backToMenu = useCallback(() => {
@@ -592,7 +695,7 @@ export function useMatchMachine() {
       void networkRef.current?.leaveRoom();
     }
     navigateToRoute(deriveActiveRoute(nextState));
-    engineRef.current?.returnToMenu();
+    engineBufferRef.current.dispatch((engine) => engine.returnToMenu(), 'returnToMenu');
   }, [clearNoticeTimer, dispatchAction]);
 
   const resumeMatch = useCallback(() => {
@@ -613,9 +716,17 @@ export function useMatchMachine() {
 
   const selectCharacter = useCallback(
     (id: CharacterId, equipSignatureGun = true) => {
-      const outcome = engineRef.current?.selectCharacter(id, equipSignatureGun);
-      const nextGun =
-        equipSignatureGun && outcome?.signatureGunId ? outcome.signatureGunId : undefined;
+      const fallbackGun = equipSignatureGun ? CHARACTER_REGISTRY[id]?.signatureWeaponId : undefined;
+      let nextGun = fallbackGun;
+      if (engineRef.current) {
+        const outcome = engineRef.current.selectCharacter(id, equipSignatureGun);
+        nextGun = equipSignatureGun && outcome.signatureGunId ? outcome.signatureGunId : undefined;
+      } else {
+        engineBufferRef.current.dispatch(
+          (engine) => engine.selectCharacter(id, equipSignatureGun),
+          'selectCharacter'
+        );
+      }
       networkRef.current?.selectLoadout(nextGun, id);
       const prev = stateRef.current.settings;
       const saved = savePersistedSettings({
@@ -631,7 +742,7 @@ export function useMatchMachine() {
 
   const selectGun = useCallback(
     (id: GunId) => {
-      engineRef.current?.selectGun(id);
+      engineBufferRef.current.dispatch((engine) => engine.selectGun(id), 'selectGun');
       networkRef.current?.selectLoadout(id);
       const saved = savePersistedSettings({
         ...stateRef.current.settings,
@@ -644,7 +755,10 @@ export function useMatchMachine() {
 
   const selectKnifeCharm = useCallback(
     (id: KnifeCharmId) => {
-      engineRef.current?.selectKnifeCharm(id);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.selectKnifeCharm(id),
+        'selectKnifeCharm'
+      );
       const saved = savePersistedSettings({
         ...stateRef.current.settings,
         knifeCharmId: id,
@@ -656,7 +770,10 @@ export function useMatchMachine() {
 
   const selectTacticalEquipment = useCallback(
     (id: TacticalEquipmentId) => {
-      engineRef.current?.selectTacticalEquipment(id);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.selectTacticalEquipment(id),
+        'selectTacticalEquipment'
+      );
       const saved = savePersistedSettings({
         ...stateRef.current.settings,
         tacticalEquipmentId: id,
@@ -668,7 +785,10 @@ export function useMatchMachine() {
   );
 
   const previewShowcase = useCallback((focus: 'gun' | 'knife', offsetX = 0) => {
-    engineRef.current?.setMenuShowcaseFocus(focus, offsetX);
+    engineBufferRef.current.dispatch(
+      (engine) => engine.setMenuShowcaseFocus(focus, offsetX),
+      'setMenuShowcaseFocus'
+    );
   }, []);
 
   const lookupRoom = useCallback(async (roomCode: string): Promise<RoomLookupSummary> => {
@@ -715,7 +835,10 @@ export function useMatchMachine() {
         const synced = dispatchAction({ type: 'MP_CONNECT_SUCCESS', epoch, snapshot });
         setConnectStage(null);
         navigateToRoute(deriveActiveRoute(synced));
-        engineRef.current?.syncMultiplayerState(snapshot);
+        engineBufferRef.current.dispatch(
+          (engine) => engine.syncMultiplayerState(snapshot),
+          'syncMultiplayerState'
+        );
       } catch (err) {
         if (stateRef.current.connectionEpoch === epoch) {
           setConnectStage(null);
@@ -782,7 +905,10 @@ export function useMatchMachine() {
       );
       const nextState = dispatchAction({ type: 'OPEN_SOLO_CUSTOM_LOBBY', snapshot });
       navigateToRoute(deriveActiveRoute(nextState));
-      engineRef.current?.previewMap(snapshot.mapId);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.previewMap(snapshot.mapId),
+        'previewMap'
+      );
     },
     [dispatchAction]
   );
@@ -825,7 +951,10 @@ export function useMatchMachine() {
         const synced = dispatchAction({ type: 'MP_CONNECT_SUCCESS', epoch, snapshot });
         setConnectStage(null);
         navigateToRoute(deriveActiveRoute(synced));
-        engineRef.current?.syncMultiplayerState(snapshot);
+        engineBufferRef.current.dispatch(
+          (engine) => engine.syncMultiplayerState(snapshot),
+          'syncMultiplayerState'
+        );
       } catch (err) {
         if (stateRef.current.connectionEpoch === epoch) {
           setConnectStage(null);
@@ -852,7 +981,7 @@ export function useMatchMachine() {
     setChatMessages([]);
     const nextState = dispatchAction({ type: 'LEAVE_MULTIPLAYER' });
     navigateToRoute(deriveActiveRoute(nextState));
-    engineRef.current?.returnToMenu();
+    engineBufferRef.current.dispatch((engine) => engine.returnToMenu(), 'returnToMenu');
     await networkRef.current?.leaveRoom();
   }, [clearNoticeTimer, dispatchAction]);
 
@@ -861,7 +990,10 @@ export function useMatchMachine() {
       setChatOpen(false);
       const nextState = dispatchAction({ type: 'RETURN_SOLO_CUSTOM_LOBBY' });
       navigateToRoute(deriveActiveRoute(nextState));
-      engineRef.current?.previewMap(nextState.selectedMapId);
+      engineBufferRef.current.dispatch(
+        (engine) => engine.previewMap(nextState.selectedMapId),
+        'previewMap'
+      );
       networkRef.current?.pushSystemNoticeToChat('Returned to Solo Custom lobby.');
       return;
     }
@@ -915,7 +1047,10 @@ export function useMatchMachine() {
         };
         dispatchAction({ type: 'UPDATE_SOLO_CUSTOM_LOBBY', snapshot: nextSnapshot });
         if (patch.mapId && patch.mapId !== snap.mapId) {
-          engineRef.current?.previewMap(nextMapId);
+          engineBufferRef.current.dispatch(
+            (engine) => engine.previewMap(nextMapId),
+            'previewMap'
+          );
         }
         networkRef.current?.pushSystemNoticeToChat('Host updated match settings.');
         return;
@@ -945,18 +1080,23 @@ export function useMatchMachine() {
       if (nextState.status !== 'offline_playing') return;
       navigateToRoute(deriveActiveRoute(nextState));
       const botsPerTeam = snap.botCount === 0 ? 0 : Math.max(1, Math.ceil(snap.botCount / 2));
-      engineRef.current?.startMatch(snap.mapId, true, {
-        mode: snap.mode,
-        killLimit: snap.killLimit,
-        timeLimitSec: snap.timeLimit,
-        botsPerTeam,
-        isCustomMatch: true,
-        playerName: localPlayer?.name ?? stateRef.current.settings.callsign,
-      });
+      activatePendingMatchOverlay(true);
+      engineBufferRef.current.dispatch(
+        (engine) =>
+          engine.startMatch(snap.mapId, true, {
+            mode: snap.mode,
+            killLimit: snap.killLimit,
+            timeLimitSec: snap.timeLimit,
+            botsPerTeam,
+            isCustomMatch: true,
+            playerName: localPlayer?.name ?? stateRef.current.settings.callsign,
+          }),
+        'startMatch'
+      );
       return;
     }
     networkRef.current?.startMatch();
-  }, [dispatchAction]);
+  }, [activatePendingMatchOverlay, dispatchAction]);
 
   const switchRoomTeam = useCallback(() => {
     const snap = stateRef.current.lobbySnapshot;

@@ -114,6 +114,38 @@ import {
   WeaponId,
 } from './types';
 import { DEFAULT_KEYBINDINGS, formatKeyCode } from '../settings/keybindings';
+import {
+  BARRAGE_BLAST_RADIUS_METERS,
+  BARRAGE_DAMAGE,
+  DAMAGE_INDICATOR_DURATION_MS,
+  ENGINE_INIT_FALLBACK_MS,
+  FLASHBANG_BLIND_DECAY_PER_SEC,
+  FRAG_GRENADE_DAMAGE,
+  HUD_EMIT_INTERVAL_MS,
+  KILLFEED_RETENTION_MS,
+  KILLSTREAK_BANNER_DURATION_MS,
+  KILLSTREAK_THRESHOLDS,
+  KILL_BASE_POINTS,
+  KILL_HEADSHOT_BONUS,
+  KILL_STREAK_BONUS,
+  KILL_STREAK_MIN_COUNT,
+  LOW_HEALTH_HEARTBEAT_INTERVAL_SEC,
+  LOW_HEALTH_THRESHOLD,
+  MATCH_LOSS_XP_BONUS,
+  MATCH_WIN_XP_BONUS,
+  MOVE_SEND_INTERVAL_MS,
+  OVERDRIVE_DURATION_SEC,
+  OVERDRIVE_REGEN_PER_SEC,
+  OVERDRIVE_RELOAD_SPEED_MULTIPLIER,
+  OVERDRIVE_SPEED_MULTIPLIER,
+  PLAYER_MAX_HEALTH,
+  PLAYER_SPAWN_PROTECTION_SEC,
+  PROXIMITY_REVEAL_METERS,
+  RADAR_RANGE_METERS,
+  SCORE_POPUP_DURATION_MS,
+  UAV_DURATION_SEC,
+  UAV_PULSE_INTERVAL_SEC,
+} from '../shared/gameplayConstants';
 import { WeaponSystem } from './WeaponSystem';
 
 export interface InitProgressState {
@@ -168,11 +200,6 @@ export interface EngineCallbacks {
   onMultiplayerRespawnRequest?: (weaponId: GunId) => void;
 }
 
-const UAV_DURATION_SEC = 20;
-const OVERDRIVE_DURATION_SEC = 15;
-const RADAR_RANGE_METERS = 32;
-const PROXIMITY_REVEAL_METERS = 12;
-
 const BARRAGE_SPHERE_COLOR = new Color3(2.2, 0.95, 0.25);
 const BARRAGE_RING_COLOR = new Color3(1.8, 1.25, 0.6);
 const FLASH_SPHERE_COLOR = new Color3(1.8, 2.2, 2.5);
@@ -189,6 +216,7 @@ export class EngineManager {
   private sunLight!: DirectionalLight;
   private hemiLight!: HemisphericLight;
   private rimLight!: DirectionalLight;
+  private coolFillLight!: DirectionalLight;
   private shadowGenerator: ShadowGenerator | null = null;
   private renderPipeline: DefaultRenderingPipeline | null = null;
 
@@ -223,11 +251,14 @@ export class EngineManager {
   private plantedBombRoot: TransformNode | null = null;
   private plantedBombMaterials: StandardMaterial[] = [];
   private plantedBombLedMat: StandardMaterial | null = null;
+  private readonly forwardAxis = new Vector3(0, 0, 1);
   private readonly bombProjIdentity = Matrix.Identity();
   private readonly bombProjViewport = new Viewport(0, 0, 1, 1);
+  private readonly bombGlobalViewport = new Viewport(0, 0, 1, 1);
   private readonly bombWorldScratch = new Vector3();
   private readonly bombForwardScratch = new Vector3();
   private readonly bombDeltaScratch = new Vector3();
+  private readonly bombProjectedScratch = new Vector3();
 
   private elapsedTime = 0;
   private lastHudEmitTime = 0;
@@ -235,8 +266,8 @@ export class EngineManager {
   private initRafId: number | null = null;
   private disposed = false;
 
-  private playerHealth = 100;
-  private readonly playerMaxHealth = 100;
+  private playerHealth = PLAYER_MAX_HEALTH;
+  private readonly playerMaxHealth = PLAYER_MAX_HEALTH;
   private playerIsAlive = true;
   private playerRespawnTimer = 0;
   private playerSpawnProtection = 0;
@@ -279,6 +310,36 @@ export class EngineManager {
   private readonly hlDirScratch = new Vector3();
   private readonly tacticalOriginScratch = new Vector3();
   private readonly tacticalFwdScratch = new Vector3();
+  private readonly tacticalPosScratch = new Vector3();
+  private readonly tacticalToFlashScratch = new Vector3();
+  private readonly tacticalLookDirScratch = new Vector3();
+  private readonly playerTargetPosScratch = new Vector3();
+  private readonly playerTargetEyeScratch = new Vector3();
+  private readonly playerTargetResult: {
+    id: string;
+    isAlive: boolean;
+    position: Vector3;
+    eyePosition: Vector3;
+    collider: Mesh;
+  } = {
+    id: 'player',
+    isAlive: false,
+    position: this.playerTargetPosScratch,
+    eyePosition: this.playerTargetEyeScratch,
+    collider: null as unknown as Mesh,
+  };
+  private readonly resolveBotPingTarget = (targetId: string) =>
+    this.botManager.getBotTargetPosition(targetId);
+  private readonly resolveRemotePingTarget = (targetId: string) =>
+    this.remoteRenderer.getPlayerTargetPosition(targetId);
+  private readonly getBotPlayerTarget = () => {
+    this.playerTargetPosScratch.copyFrom(this.player.collider.position);
+    this.playerTargetEyeScratch.copyFrom(this.player.camera.globalPosition);
+    this.playerTargetResult.isAlive =
+      this.playerIsAlive && this.matchManager.getPhase() === 'playing';
+    this.playerTargetResult.collider = this.player.collider;
+    return this.playerTargetResult;
+  };
 
   private xpTotal = 0;
   private sessionXpEarned = 0;
@@ -534,13 +595,7 @@ export class EngineManager {
     });
 
     this.botManager = new BotManager(this.scene, this.matchManager, {
-      getPlayerTarget: () => ({
-        id: 'player',
-        isAlive: this.playerIsAlive && this.matchManager.getPhase() === 'playing',
-        position: this.player.collider.position.clone(),
-        eyePosition: this.player.getEyePosition(),
-        collider: this.player.collider,
-      }),
+      getPlayerTarget: this.getBotPlayerTarget,
       onPlayerDamaged: (
         damage,
         attackerId,
@@ -634,7 +689,7 @@ export class EngineManager {
       });
     };
 
-    this.initFallbackTimer = window.setTimeout(finishInit, 1800);
+    this.initFallbackTimer = window.setTimeout(finishInit, ENGINE_INIT_FALLBACK_MS);
     this.scene.executeWhenReady(() => {
       if (initSettled || this.disposed) {
         this.clearInitTimers();
@@ -665,9 +720,7 @@ export class EngineManager {
           this.player.update(dt, activeCfg.adsFovRatio);
           this.weapons.update(dt);
           this.botManager.update(dt);
-          this.pingSystem.update(dt, this.player.camera, (targetId) =>
-            this.botManager.getBotTargetPosition(targetId)
-          );
+          this.pingSystem.update(dt, this.player.camera, this.resolveBotPingTarget);
         }
       }
 
@@ -1355,9 +1408,9 @@ export class EngineManager {
     victimName?: string,
     fromStreak = false
   ): void {
-    const basePoints = 100;
-    const headshotBonus = headshot ? 50 : 0;
-    const streakBonus = this.currentStreak >= 2 ? 25 : 0;
+    const basePoints = KILL_BASE_POINTS;
+    const headshotBonus = headshot ? KILL_HEADSHOT_BONUS : 0;
+    const streakBonus = this.currentStreak >= KILL_STREAK_MIN_COUNT ? KILL_STREAK_BONUS : 0;
     const totalPoints = basePoints + headshotBonus + streakBonus;
 
     this.sessionXpEarned += totalPoints;
@@ -1387,21 +1440,27 @@ export class EngineManager {
     if (!fromStreak) {
       this.currentStreak += 1;
       const kb = this.settings.keybindings ?? DEFAULT_KEYBINDINGS;
-      if (this.currentStreak === 3 && !this.unlockedStreaks.uav) {
+      if (this.currentStreak === KILLSTREAK_THRESHOLDS.uav && !this.unlockedStreaks.uav) {
         this.unlockedStreaks.uav = true;
         this.audio.playKillstreakReady();
         this.pushKillstreakBanner(
           `[${formatKeyCode(kb.streakUav)}] UAV SWEEP READY`,
           'Enemy positions will appear on your radar'
         );
-      } else if (this.currentStreak === 5 && !this.unlockedStreaks.airstrike) {
+      } else if (
+        this.currentStreak === KILLSTREAK_THRESHOLDS.airstrike &&
+        !this.unlockedStreaks.airstrike
+      ) {
         this.unlockedStreaks.airstrike = true;
         this.audio.playKillstreakReady();
         this.pushKillstreakBanner(
           `[${formatKeyCode(kb.streakBarrage)}] PRECISION BARRAGE READY`,
           'Ordnance support is standing by'
         );
-      } else if (this.currentStreak === 7 && !this.unlockedStreaks.overdrive) {
+      } else if (
+        this.currentStreak === KILLSTREAK_THRESHOLDS.overdrive &&
+        !this.unlockedStreaks.overdrive
+      ) {
         this.unlockedStreaks.overdrive = true;
         this.audio.playKillstreakReady();
         this.pushKillstreakBanner(
@@ -1454,18 +1513,21 @@ export class EngineManager {
       this.unlockedStreaks.overdrive = false;
       this.overdriveRemainingSec = OVERDRIVE_DURATION_SEC;
       this.overdriveHealAccum = 0;
-      this.player.setMoveSpeedMultiplier(1.25);
-      this.weapons.setReloadSpeedMultiplier(1.35);
+      this.player.setMoveSpeedMultiplier(OVERDRIVE_SPEED_MULTIPLIER);
+      this.weapons.setReloadSpeedMultiplier(OVERDRIVE_RELOAD_SPEED_MULTIPLIER);
       this.weapons.resupplyAll();
       this.audio.playOverdriveActivate();
-      this.pushKillstreakBanner('TACTICAL OVERDRIVE ENGAGED', '1.25x Speed · 1.35x Reload · Armor Regen');
+      this.pushKillstreakBanner(
+        'TACTICAL OVERDRIVE ENGAGED',
+        `${OVERDRIVE_SPEED_MULTIPLIER}x Speed · ${OVERDRIVE_RELOAD_SPEED_MULTIPLIER}x Reload · Armor Regen`
+      );
       this.emitHudState(true);
     }
   }
 
   private launchPrecisionBarrage(): void {
     const pPos = this.player.collider.position;
-    this.player.camera.getDirectionToRef(Vector3.Forward(), this.tacticalFwdScratch);
+    this.player.camera.getDirectionToRef(this.forwardAxis, this.tacticalFwdScratch);
     const livingEnemies =
       this.sessionMode === 'offline' ? this.botManager.getLivingEnemyPositions('blue') : [];
     this.tacticalEffects.launchBarrage(pPos, this.tacticalFwdScratch, livingEnemies);
@@ -1476,8 +1538,8 @@ export class EngineManager {
     if (this.uavRemainingSec > 0) {
       this.uavRemainingSec = Math.max(0, this.uavRemainingSec - dt);
       this.uavPulseTimer += dt;
-      if (this.uavPulseTimer >= 2.0 && this.uavRemainingSec > 0) {
-        this.uavPulseTimer -= 2.0;
+      if (this.uavPulseTimer >= UAV_PULSE_INTERVAL_SEC && this.uavRemainingSec > 0) {
+        this.uavPulseTimer -= UAV_PULSE_INTERVAL_SEC;
         this.audio.playUavSweep();
       }
     }
@@ -1486,7 +1548,7 @@ export class EngineManager {
     if (this.overdriveRemainingSec > 0) {
       this.overdriveRemainingSec = Math.max(0, this.overdriveRemainingSec - dt);
       if (this.sessionMode === 'offline' && this.playerIsAlive && this.playerHealth < this.playerMaxHealth) {
-        this.overdriveHealAccum += 12 * dt;
+        this.overdriveHealAccum += OVERDRIVE_REGEN_PER_SEC * dt;
         if (this.overdriveHealAccum >= 1) {
           const heal = Math.floor(this.overdriveHealAccum);
           this.overdriveHealAccum -= heal;
@@ -1504,7 +1566,10 @@ export class EngineManager {
       this.tacticalThrowCooldown = Math.max(0, this.tacticalThrowCooldown - dt);
     }
     if (this.flashBlindIntensity > 0) {
-      this.flashBlindIntensity = Math.max(0, this.flashBlindIntensity - dt * 0.42);
+      this.flashBlindIntensity = Math.max(
+        0,
+        this.flashBlindIntensity - dt * FLASHBANG_BLIND_DECAY_PER_SEC
+      );
     }
 
     this.tacticalEffects.update(dt);
@@ -1520,9 +1585,14 @@ export class EngineManager {
     this.tacticalEffects.spawnBlastVisual(pos, BARRAGE_SPHERE_COLOR, BARRAGE_RING_COLOR);
 
     if (this.sessionMode === 'offline' && this.matchManager.getPhase() === 'playing') {
-      this.botManager.applyAirstrikeDamage(pos, 8.5, 130, (kill) => {
-        this.handlePlayerKillCredit(false, kill.distanceMeters, kill.victimName, true);
-      });
+      this.botManager.applyAirstrikeDamage(
+        pos,
+        BARRAGE_BLAST_RADIUS_METERS,
+        BARRAGE_DAMAGE,
+        (kill) => {
+          this.handlePlayerKillCredit(false, kill.distanceMeters, kill.victimName, true);
+        }
+      );
     }
   }
 
@@ -1541,7 +1611,7 @@ export class EngineManager {
     this.audio.playGrenadeThrow();
 
     this.tacticalOriginScratch.copyFrom(this.player.camera.globalPosition);
-    this.player.camera.getDirectionToRef(Vector3.Forward(), this.tacticalFwdScratch);
+    this.player.camera.getDirectionToRef(this.forwardAxis, this.tacticalFwdScratch);
     this.tacticalEffects.spawnProjectile(
       this.equippedTacticalId,
       this.tacticalOriginScratch,
@@ -1552,7 +1622,7 @@ export class EngineManager {
 
   private detonateTacticalGrenade(kind: TacticalEquipmentId, rawPos: Vector3): void {
     const cfg = TACTICAL_EQUIPMENT[kind];
-    const pos = new Vector3(rawPos.x, Math.max(0.25, rawPos.y), rawPos.z);
+    const pos = this.tacticalPosScratch.set(rawPos.x, Math.max(0.25, rawPos.y), rawPos.z);
 
     if (kind === 'smoke_grenade') {
       this.audio.playSmokeDeploy();
@@ -1563,14 +1633,15 @@ export class EngineManager {
     if (kind === 'flashbang') {
       this.audio.playFlashbangDetonate();
       this.tacticalEffects.spawnBlastVisual(pos, FLASH_SPHERE_COLOR, FLASH_RING_COLOR, 0.34);
-      const eyePos = this.player.getEyePosition();
+      const eyePos = this.player.camera.globalPosition;
       const distToPlayer = Vector3.Distance(eyePos, pos);
       if (this.playerIsAlive && distToPlayer <= cfg.radiusMeters) {
-        const toFlash = pos.subtract(eyePos);
+        const toFlash = this.tacticalToFlashScratch.copyFrom(pos).subtractInPlace(eyePos);
         if (toFlash.lengthSquared() > 0.001) {
           toFlash.normalize();
-          const lookDir = this.player.camera.getDirection(Vector3.Forward()).normalize();
-          const facing = Vector3.Dot(lookDir, toFlash);
+          this.player.camera.getDirectionToRef(this.forwardAxis, this.tacticalLookDirScratch);
+          this.tacticalLookDirScratch.normalize();
+          const facing = Vector3.Dot(this.tacticalLookDirScratch, toFlash);
           if (facing > -0.2 || distToPlayer < 3.5) {
             const distFactor = 1 - distToPlayer / cfg.radiusMeters;
             const viewFactor = facing > 0.15 ? 1.0 : 0.45;
@@ -1610,16 +1681,22 @@ export class EngineManager {
       this.player.addCameraShake(Math.max(0.03, 0.18 * (1 - distToPlayer / 28)));
     }
     if (this.sessionMode === 'offline' && this.matchManager.getPhase() === 'playing') {
-      this.botManager.applyExplosiveDamage(pos, cfg.radiusMeters, 145, cfg.name, (kill) => {
-        this.handlePlayerKillCredit(false, kill.distanceMeters, kill.victimName, false);
-      });
+      this.botManager.applyExplosiveDamage(
+        pos,
+        cfg.radiusMeters,
+        FRAG_GRENADE_DAMAGE,
+        cfg.name,
+        (kill) => {
+          this.handlePlayerKillCredit(false, kill.distanceMeters, kill.victimName, false);
+        }
+      );
     }
   }
 
   private awardMatchCompletionXp(won: boolean): void {
     if (this.matchEndXpAwarded) return;
     this.matchEndXpAwarded = true;
-    const bonus = won ? 150 : 75;
+    const bonus = won ? MATCH_WIN_XP_BONUS : MATCH_LOSS_XP_BONUS;
     this.sessionXpEarned += bonus;
     const updated = addProgressionReward(bonus, {
       matchesPlayed: 1,
@@ -1993,9 +2070,7 @@ export class EngineManager {
     this.player.update(dt, activeCfg.adsFovRatio);
     this.weapons.update(dt);
     this.remoteRenderer.update(dt);
-    this.pingSystem.update(dt, this.player.camera, (targetId) =>
-      this.remoteRenderer.getPlayerTargetPosition(targetId)
-    );
+    this.pingSystem.update(dt, this.player.camera, this.resolveRemotePingTarget);
     this.updateArcadeEffects(dt);
 
     if (phase === 'playing' && this.mpSnapshot) {
@@ -2028,10 +2103,21 @@ export class EngineManager {
 
     const now = performance.now();
     if (this.mpKillFeed.length > 0) {
-      this.mpKillFeed = this.mpKillFeed.filter((k) => now - k.timestamp < 4500);
+      let hasExpired = false;
+      for (let i = 0; i < this.mpKillFeed.length; i++) {
+        if (now - this.mpKillFeed[i].timestamp >= KILLFEED_RETENTION_MS) {
+          hasExpired = true;
+          break;
+        }
+      }
+      if (hasExpired) {
+        this.mpKillFeed = this.mpKillFeed.filter(
+          (k) => now - k.timestamp < KILLFEED_RETENTION_MS
+        );
+      }
     }
 
-    if (phase === 'playing' && this.playerIsAlive && now - this.lastMoveSendTime >= 50) {
+    if (phase === 'playing' && this.playerIsAlive && now - this.lastMoveSendTime >= MOVE_SEND_INTERVAL_MS) {
       this.lastMoveSendTime = now;
       const pos = this.player.collider.position;
       this.callbacks.onMultiplayerMove?.(
@@ -2093,11 +2179,11 @@ export class EngineManager {
     }
 
     // Low-health heartbeat audio pulse (~1Hz when alive and health ≤ 25)
-    if (this.playerIsAlive && this.playerHealth <= 25) {
+    if (this.playerIsAlive && this.playerHealth <= LOW_HEALTH_THRESHOLD) {
       this.heartbeatCooldown -= dt;
       if (this.heartbeatCooldown <= 0) {
         this.audio.playHeartbeatPulse();
-        this.heartbeatCooldown = 1.0;
+        this.heartbeatCooldown = LOW_HEALTH_HEARTBEAT_INTERVAL_SEC;
       }
     } else {
       this.heartbeatCooldown = 0;
@@ -2294,7 +2380,7 @@ export class EngineManager {
 
     const now = performance.now();
     this.damageIndicators = [
-      ...this.damageIndicators.filter((d) => now - d.timestamp < 950).slice(-4),
+      ...this.damageIndicators.filter((d) => now - d.timestamp < DAMAGE_INDICATOR_DURATION_MS).slice(-4),
       { id: ++this.damageIndicatorSeq, angleDeg, timestamp: now },
     ];
   }
@@ -2304,7 +2390,7 @@ export class EngineManager {
     this.playerHealth = this.playerMaxHealth;
     this.playerIsAlive = true;
     this.playerRespawnTimer = 0;
-    this.playerSpawnProtection = 1.5;
+    this.playerSpawnProtection = PLAYER_SPAWN_PROTECTION_SEC;
     this.lastKillerName = null;
     this.lastKillerWeapon = null;
     this.killerBanner = null;
@@ -2361,10 +2447,10 @@ export class EngineManager {
 
     // Soft cool fill keeps operators readable in shadow while preserving
     // directional contrast and metallic edge highlights.
-    const fill = new DirectionalLight('coolFillLight', new Vector3(-0.7, -0.25, 0.55), this.scene);
-    fill.intensity = 0.18;
-    fill.diffuse = new Color3(0.34, 0.52, 0.82);
-    fill.specular = new Color3(0.14, 0.22, 0.38);
+    this.coolFillLight = new DirectionalLight('coolFillLight', new Vector3(-0.7, -0.25, 0.55), this.scene);
+    this.coolFillLight.intensity = 0.18;
+    this.coolFillLight.diffuse = new Color3(0.34, 0.52, 0.82);
+    this.coolFillLight.specular = new Color3(0.14, 0.22, 0.38);
   }
 
   private clearBombVisuals(): void {
@@ -2592,10 +2678,14 @@ export class EngineManager {
     this.bombProjViewport.y = 0;
     this.bombProjViewport.width = 1;
     this.bombProjViewport.height = 1;
-    const globalViewport = this.bombProjViewport.toGlobal(viewportWidth, viewportHeight);
+    const globalViewport = this.bombProjViewport.toGlobalToRef(
+      viewportWidth,
+      viewportHeight,
+      this.bombGlobalViewport
+    );
 
     const camPos = this.player.camera.globalPosition;
-    this.player.camera.getDirectionToRef(Vector3.Forward(), this.bombForwardScratch);
+    this.player.camera.getDirectionToRef(this.forwardAxis, this.bombForwardScratch);
 
     return sites.map((site) => {
       const isPlantedHere = Boolean(
@@ -2611,11 +2701,12 @@ export class EngineManager {
       this.bombDeltaScratch.copyFrom(this.bombWorldScratch).subtractInPlace(camPos);
       const inFront = Vector3.Dot(this.bombDeltaScratch, this.bombForwardScratch) > 0.05;
 
-      const projected = Vector3.Project(
+      const projected = Vector3.ProjectToRef(
         this.bombWorldScratch,
         this.bombProjIdentity,
         transformMatrix,
-        globalViewport
+        globalViewport,
+        this.bombProjectedScratch
       );
 
       let pctX = (projected.x / viewportWidth) * 100;
@@ -2965,16 +3056,41 @@ export class EngineManager {
 
   private emitHudState(force: boolean): void {
     const now = performance.now();
-    if (!force && now - this.lastHudEmitTime < 33) return;
+    if (!force && now - this.lastHudEmitTime < HUD_EMIT_INTERVAL_MS) return;
     this.lastHudEmitTime = now;
 
     if (this.damageIndicators.length > 0) {
-      this.damageIndicators = this.damageIndicators.filter((d) => now - d.timestamp < 950);
+      let hasExpiredIndicator = false;
+      for (let i = 0; i < this.damageIndicators.length; i++) {
+        if (now - this.damageIndicators[i].timestamp >= DAMAGE_INDICATOR_DURATION_MS) {
+          hasExpiredIndicator = true;
+          break;
+        }
+      }
+      if (hasExpiredIndicator) {
+        this.damageIndicators = this.damageIndicators.filter(
+          (d) => now - d.timestamp < DAMAGE_INDICATOR_DURATION_MS
+        );
+      }
     }
     if (this.scorePopups.length > 0) {
-      this.scorePopups = this.scorePopups.filter((p) => now - p.timestamp < 1450);
+      let hasExpiredPopup = false;
+      for (let i = 0; i < this.scorePopups.length; i++) {
+        if (now - this.scorePopups[i].timestamp >= SCORE_POPUP_DURATION_MS) {
+          hasExpiredPopup = true;
+          break;
+        }
+      }
+      if (hasExpiredPopup) {
+        this.scorePopups = this.scorePopups.filter(
+          (p) => now - p.timestamp < SCORE_POPUP_DURATION_MS
+        );
+      }
     }
-    if (this.killstreakBanner && now - this.killstreakBanner.timestamp > 4500) {
+    if (
+      this.killstreakBanner &&
+      now - this.killstreakBanner.timestamp > KILLSTREAK_BANNER_DURATION_MS
+    ) {
       this.killstreakBanner = null;
     }
 
@@ -3000,7 +3116,7 @@ export class EngineManager {
         id: 'uav',
         key: formatKeyCode(kb.streakUav),
         name: 'UAV Sweep',
-        requiredKills: 3,
+        requiredKills: KILLSTREAK_THRESHOLDS.uav,
         unlocked: this.unlockedStreaks.uav,
         active: this.uavRemainingSec > 0,
         remainingSec: Math.ceil(this.uavRemainingSec),
@@ -3009,7 +3125,7 @@ export class EngineManager {
         id: 'airstrike',
         key: formatKeyCode(kb.streakBarrage),
         name: 'Barrage',
-        requiredKills: 5,
+        requiredKills: KILLSTREAK_THRESHOLDS.airstrike,
         unlocked: this.unlockedStreaks.airstrike,
         active: this.tacticalEffects.hasActiveBarrage(),
         remainingSec: 0,
@@ -3018,7 +3134,7 @@ export class EngineManager {
         id: 'overdrive',
         key: formatKeyCode(kb.streakOverdrive),
         name: 'Overdrive',
-        requiredKills: 7,
+        requiredKills: KILLSTREAK_THRESHOLDS.overdrive,
         unlocked: this.unlockedStreaks.overdrive,
         active: this.overdriveRemainingSec > 0,
         remainingSec: Math.ceil(this.overdriveRemainingSec),
@@ -3106,7 +3222,7 @@ export class EngineManager {
       currentStreak: this.currentStreak,
       killstreaks,
       uavActive: this.uavRemainingSec > 0,
-      uavPulseProgress: (this.uavPulseTimer % 2.0) / 2.0,
+      uavPulseProgress: (this.uavPulseTimer % UAV_PULSE_INTERVAL_SEC) / UAV_PULSE_INTERVAL_SEC,
       overdriveActive: this.overdriveRemainingSec > 0,
       overdriveRemainingSec: Math.ceil(this.overdriveRemainingSec),
       killstreakBanner: this.killstreakBanner,
@@ -3131,7 +3247,7 @@ export class EngineManager {
       scopeMagnification: this.weapons.getScopeMagnification(),
       showScoreboard: this.showScoreboard,
       showOnboarding: this.showOnboarding,
-      lowHealthPulse: this.playerIsAlive && this.playerHealth <= 25,
+      lowHealthPulse: this.playerIsAlive && this.playerHealth <= LOW_HEALTH_THRESHOLD,
       fps: Math.round(this.engine.getFps()),
       gameMode: match.mode,
       localTeam,
@@ -3639,6 +3755,9 @@ export class EngineManager {
 
   private onWebGLContextRestored = (): void => {
     if (this.disposed) return;
+    if (this.highlightReplay.isPlaying || this.highlightReplay.killerRig || this.highlightReplay.victimRig) {
+      this.stopHighlightReplay(false);
+    }
     this.engine.resize(true);
     this.scene.setRenderingAutoClearDepthStencil(1, false, true, false);
     this.scene.resetCachedMaterial();
@@ -3701,6 +3820,10 @@ export class EngineManager {
     this.renderPipeline?.dispose();
     this.renderPipeline = null;
     this.shadowGenerator?.dispose();
+    this.coolFillLight?.dispose();
+    this.sunLight?.dispose();
+    this.hemiLight?.dispose();
+    this.rimLight?.dispose();
     this.scene.dispose();
     this.engine.dispose();
   }

@@ -3,17 +3,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useMatchMachine } from './hooks/useMatchMachine';
 import { isOfflineMatchStatus } from './match/matchMachine';
-import { CustomMatchMenu } from './ui/CustomMatchMenu';
-import { EndMatchScreen } from './ui/EndMatchScreen';
-import { GameHUD } from './ui/GameHUD';
 import { LoadingOverlay } from './ui/LoadingOverlay';
-import { LobbyScreen } from './ui/LobbyScreen';
 import { MainMenu } from './ui/MainMenu';
-import { MapSelector } from './ui/MapSelector';
-import { PauseMenu } from './ui/PauseMenu';
+
+const CustomMatchMenu = lazy(() =>
+  import('./ui/CustomMatchMenu').then((m) => ({ default: m.CustomMatchMenu }))
+);
+const EndMatchScreen = lazy(() =>
+  import('./ui/EndMatchScreen').then((m) => ({ default: m.EndMatchScreen }))
+);
+const GameHUD = lazy(() =>
+  import('./ui/GameHUD').then((m) => ({ default: m.GameHUD }))
+);
+const LobbyScreen = lazy(() =>
+  import('./ui/LobbyScreen').then((m) => ({ default: m.LobbyScreen }))
+);
+const MapSelector = lazy(() =>
+  import('./ui/MapSelector').then((m) => ({ default: m.MapSelector }))
+);
+const PauseMenu = lazy(() =>
+  import('./ui/PauseMenu').then((m) => ({ default: m.PauseMenu }))
+);
 
 export default function App() {
   const { canvasRef, state, derived, actions } = useMatchMachine();
@@ -83,54 +96,60 @@ export default function App() {
       )}
 
       {!contextLost && status === 'maps' && (
-        <MapSelector
-          selectedMapId={selectedMapId}
-          onPreviewMap={actions.previewMap}
-          onDeployMap={actions.deployMap}
-          onBack={actions.backToMenu}
-        />
+        <Suspense fallback={null}>
+          <MapSelector
+            selectedMapId={selectedMapId}
+            onPreviewMap={actions.previewMap}
+            onDeployMap={actions.deployMap}
+            onBack={actions.backToMenu}
+          />
+        </Suspense>
       )}
 
       {!contextLost && isCustomMenuView && (
-        <CustomMatchMenu
-          initialJoinCode={joinCode}
-          initialMapId={selectedMapId}
-          initialMode={settings.selectedGameMode}
-          initialCallsign={settings.callsign}
-          errorBanner={disconnectError}
-          onCallsignChange={actions.updateCallsign}
-          onCreateMatch={actions.createPrivateMatch}
-          onCreateSoloCustom={actions.createSoloCustomLobby}
-          onJoinMatch={actions.joinPrivateMatch}
-          onLookupRoom={actions.lookupRoom}
-          onBack={actions.backToMenu}
-        />
+        <Suspense fallback={null}>
+          <CustomMatchMenu
+            initialJoinCode={joinCode}
+            initialMapId={selectedMapId}
+            initialMode={settings.selectedGameMode}
+            initialCallsign={settings.callsign}
+            errorBanner={disconnectError}
+            onCallsignChange={actions.updateCallsign}
+            onCreateMatch={actions.createPrivateMatch}
+            onCreateSoloCustom={actions.createSoloCustomLobby}
+            onJoinMatch={actions.joinPrivateMatch}
+            onLookupRoom={actions.lookupRoom}
+            onBack={actions.backToMenu}
+          />
+        </Suspense>
       )}
 
       {!contextLost && (status === 'mp_lobby' || status === 'local_custom_lobby') && lobbySnapshot && (
-        <LobbyScreen
-          lobby={lobbySnapshot}
-          systemNotice={systemNotice}
-          chatMessages={derived.chatMessages}
-          onSendChat={actions.sendChatMessage}
-          onUpdateConfig={actions.updateRoomConfig}
-          onBalanceTeams={actions.balanceRoomTeams}
-          onKickPlayer={actions.kickRoomPlayer}
-          onStartMatch={actions.startRoomMatch}
-          onSwitchTeam={actions.switchRoomTeam}
-          onToggleReady={actions.toggleRoomReady}
-          onLeaveLobby={() => {
-            if (lobbySnapshot.isLocalSolo) {
-              actions.backToMenu();
-            } else {
-              void actions.leaveMultiplayer();
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <LobbyScreen
+            lobby={lobbySnapshot}
+            systemNotice={systemNotice}
+            chatMessages={derived.chatMessages}
+            onSendChat={actions.sendChatMessage}
+            onUpdateConfig={actions.updateRoomConfig}
+            onBalanceTeams={actions.balanceRoomTeams}
+            onKickPlayer={actions.kickRoomPlayer}
+            onStartMatch={actions.startRoomMatch}
+            onSwitchTeam={actions.switchRoomTeam}
+            onToggleReady={actions.toggleRoomReady}
+            onLeaveLobby={() => {
+              if (lobbySnapshot.isLocalSolo) {
+                actions.backToMenu();
+              } else {
+                void actions.leaveMultiplayer();
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {!contextLost && derived.isMultiplayerInMatch && lobbySnapshot && (
-        <>
+        <Suspense fallback={null}>
           <GameHUD
             hud={hud}
             showFps={settings.showFps}
@@ -189,11 +208,11 @@ export default function App() {
               }}
             />
           )}
-        </>
+        </Suspense>
       )}
 
       {!contextLost && isOfflineMatchView && (
-        <>
+        <Suspense fallback={null}>
           <GameHUD
             hud={hud}
             showFps={settings.showFps}
@@ -245,7 +264,7 @@ export default function App() {
               onReturnToMenu={actions.backToMenu}
             />
           )}
-        </>
+        </Suspense>
       )}
 
       {!contextLost && derived.initProgress.active && (

@@ -1,66 +1,9 @@
 import { Material, MeshBuilder, Vector3 } from '@babylonjs/core';
-import { MapBuildContext } from './mapHelpers';
+import { MAP_CATALOG_REGISTRY } from './mapCatalog';
+import { hydrateMapDefinition, MapBuildContext } from './mapHelpers';
 import { MapDefinition } from './types';
 
-export const FOREST_MAP_DEF: MapDefinition = {
-  id: 'forest',
-  name: 'Forest Outpost',
-  tagline: 'Misty woodland perimeter featuring pine timberlines, granite rock cover, and tactical log cabins.',
-  environmentLabel: 'Timberland Recon',
-  engagementRange: 'Medium – Dynamic',
-  skyHex: '#638079',
-  skyZenithHex: '#355c73',
-  skyHorizonHex: '#8ba89d',
-  fogHex: '#506b63',
-  fogDensity: 0.0076,
-  sunDirection: new Vector3(-0.5, -0.76, -0.4),
-  sunPosition: new Vector3(28, 36, 22),
-  sunColorHex: '#f5f0c8',
-  sunIntensity: 1.78,
-  ambientIntensity: 0.58,
-  ambientGroundHex: '#233321',
-  accentHex: '#10b981',
-  exposure: 1.1,
-  contrast: 1.18,
-  blueSpawns: [
-    new Vector3(-21, 1.0, -21),
-    new Vector3(-11, 1.0, -23),
-    new Vector3(0, 1.0, -23),
-    new Vector3(11, 1.0, -23),
-    new Vector3(21, 1.0, -21),
-  ],
-  redSpawns: [
-    new Vector3(-21, 1.0, 21),
-    new Vector3(-11, 1.0, 23),
-    new Vector3(0, 1.0, 23),
-    new Vector3(11, 1.0, 23),
-    new Vector3(21, 1.0, 21),
-  ],
-  waypoints: [
-    new Vector3(-18, 0.2, -16),
-    new Vector3(0, 0.2, -17),
-    new Vector3(18, 0.2, -16),
-    new Vector3(-21, 0.2, -5),
-    new Vector3(-8, 0.2, -8),
-    new Vector3(8, 0.2, -8),
-    new Vector3(21, 0.2, -5),
-    new Vector3(-13, 0.2, 0),
-    new Vector3(0, 0.2, 0),
-    new Vector3(13, 0.2, 0),
-    new Vector3(-21, 0.2, 5),
-    new Vector3(-8, 0.2, 8),
-    new Vector3(8, 0.2, 8),
-    new Vector3(21, 0.2, 5),
-    new Vector3(-18, 0.2, 16),
-    new Vector3(0, 0.2, 17),
-    new Vector3(18, 0.2, 16),
-  ],
-  bombSites: [
-    { id: 'A', label: 'Site A', position: new Vector3(-15, 0, 7.5), radius: 4.5 },
-    { id: 'B', label: 'Site B', position: new Vector3(8, 0, 8), radius: 4.5 },
-  ],
-  previewCameraTarget: new Vector3(0, 2.0, 0),
-};
+export const FOREST_MAP_DEF: MapDefinition = hydrateMapDefinition(MAP_CATALOG_REGISTRY.forest);
 
 export function buildForestMap(ctx: MapBuildContext): void {
   const groundMat = ctx.createProceduralMaterial('forestGroundMat', 'meadow', {

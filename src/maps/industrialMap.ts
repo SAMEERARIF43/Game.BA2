@@ -1,66 +1,11 @@
 import { Color3, DynamicTexture, MeshBuilder, PBRMaterial, Vector3 } from '@babylonjs/core';
-import { MapBuildContext } from './mapHelpers';
+import { MAP_CATALOG_REGISTRY } from './mapCatalog';
+import { hydrateMapDefinition, MapBuildContext } from './mapHelpers';
 import { MapDefinition } from './types';
 
-export const INDUSTRIAL_MAP_DEF: MapDefinition = {
-  id: 'industrial',
-  name: 'Industrial Zone',
-  tagline: 'Heavy manufacturing plant with elevated steel catwalks, turbine machinery, and CQB warehouse lanes.',
-  environmentLabel: 'Refinery Sector',
-  engagementRange: 'Close Quarters',
-  skyHex: '#232c38',
-  skyZenithHex: '#121821',
-  skyHorizonHex: '#354354',
-  fogHex: '#222a34',
-  fogDensity: 0.011,
-  sunDirection: new Vector3(-0.35, -0.88, 0.32),
-  sunPosition: new Vector3(18, 38, -16),
-  sunColorHex: '#d5e5f7',
-  sunIntensity: 1.45,
-  ambientIntensity: 0.68,
-  ambientGroundHex: '#282320',
-  accentHex: '#06b6d4',
-  exposure: 1.08,
-  contrast: 1.24,
-  blueSpawns: [
-    new Vector3(-21, 1.0, -21),
-    new Vector3(-11, 1.0, -23),
-    new Vector3(0, 1.0, -23),
-    new Vector3(11, 1.0, -23),
-    new Vector3(21, 1.0, -21),
-  ],
-  redSpawns: [
-    new Vector3(-21, 1.0, 21),
-    new Vector3(-11, 1.0, 23),
-    new Vector3(0, 1.0, 23),
-    new Vector3(11, 1.0, 23),
-    new Vector3(21, 1.0, 21),
-  ],
-  waypoints: [
-    new Vector3(-18, 0.2, -16),
-    new Vector3(0, 0.2, -16),
-    new Vector3(18, 0.2, -16),
-    new Vector3(-19, 0.2, -6),
-    new Vector3(-7, 0.2, -7),
-    new Vector3(7, 0.2, -7),
-    new Vector3(19, 0.2, -6),
-    new Vector3(-12, 0.2, 0),
-    new Vector3(0, 0.2, 0),
-    new Vector3(12, 0.2, 0),
-    new Vector3(-19, 0.2, 6),
-    new Vector3(-7, 0.2, 7),
-    new Vector3(7, 0.2, 7),
-    new Vector3(19, 0.2, 6),
-    new Vector3(-18, 0.2, 16),
-    new Vector3(0, 0.2, 16),
-    new Vector3(18, 0.2, 16),
-  ],
-  bombSites: [
-    { id: 'A', label: 'Site A', position: new Vector3(-7, 0, 7), radius: 4.5 },
-    { id: 'B', label: 'Site B', position: new Vector3(19, 0, 6), radius: 4.5 },
-  ],
-  previewCameraTarget: new Vector3(0, 2.5, 0),
-};
+export const INDUSTRIAL_MAP_DEF: MapDefinition = hydrateMapDefinition(
+  MAP_CATALOG_REGISTRY.industrial
+);
 
 export function buildIndustrialMap(ctx: MapBuildContext): void {
   const floorTex = ctx.trackTexture(

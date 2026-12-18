@@ -151,6 +151,8 @@ export class WeaponSystem {
 
   private readonly rangeRay = new Ray(Vector3.Zero(), new Vector3(0, 0, 1), 160);
   private readonly forwardAxis = new Vector3(0, 0, 1);
+  private readonly rightAxis = new Vector3(1, 0, 0);
+  private readonly upAxis = new Vector3(0, 1, 0);
   private readonly moveAxes = { forward: 0, right: 0 };
   private readonly rangePickPredicate = (mesh: AbstractMesh): boolean =>
     mesh.isPickable && mesh.isEnabled() && mesh !== this.player.collider;
@@ -272,6 +274,12 @@ export class WeaponSystem {
   private readonly endScratch = new Vector3();
   private readonly normalScratch = new Vector3();
   private readonly muzzleScratch = new Vector3();
+  private readonly primaryEndScratch = new Vector3();
+  private readonly meleeHitScratch = new Vector3();
+  private readonly decalTargetScratch = new Vector3();
+  private readonly casingRightScratch = new Vector3();
+  private readonly casingUpScratch = new Vector3();
+  private readonly casingFwdScratch = new Vector3();
 
   constructor(
     scene: Scene,
@@ -1160,11 +1168,11 @@ export class WeaponSystem {
 
   private performMeleeStrike(cfg: WeaponConfig): void {
     this.originScratch.copyFrom(this.camera.globalPosition);
-    this.camera.getDirectionToRef(Vector3.Forward(), this.fwdScratch);
+    this.camera.getDirectionToRef(this.forwardAxis, this.fwdScratch);
     this.fwdScratch.normalize();
-    this.camera.getDirectionToRef(Vector3.Right(), this.rightScratch);
+    this.camera.getDirectionToRef(this.rightAxis, this.rightScratch);
     this.rightScratch.normalize();
-    this.camera.getDirectionToRef(Vector3.Up(), this.upScratch);
+    this.camera.getDirectionToRef(this.upAxis, this.upScratch);
     this.upScratch.normalize();
 
     let bestEnemyPick: ReturnType<Scene['pickWithRay']> = null;
@@ -1191,10 +1199,7 @@ export class WeaponSystem {
       this.shootRay.direction.copyFrom(this.dirScratch);
       this.shootRay.length = cfg.range;
 
-      const pick = this.scene.pickWithRay(
-        this.shootRay,
-        (mesh) => mesh.isPickable && mesh.isEnabled() && mesh !== this.player.collider
-      );
+      const pick = this.scene.pickWithRay(this.shootRay, this.rangePickPredicate);
       if (!pick?.hit || !pick.pickedMesh || !pick.pickedPoint) continue;
 
       const meta = pick.pickedMesh.metadata as
@@ -1216,9 +1221,13 @@ export class WeaponSystem {
     const chosenPick = bestEnemyPick ?? bestWorldPick;
     if (!chosenPick?.hit || !chosenPick.pickedPoint || !chosenPick.pickedMesh) {
       if (this.multiplayerMode) {
+        this.offsetScratch.copyFrom(this.fwdScratch).scaleInPlace(0.45);
+        this.muzzleScratch.copyFrom(this.originScratch).addInPlace(this.offsetScratch);
+        this.offsetScratch.copyFrom(this.fwdScratch).scaleInPlace(cfg.range);
+        this.endScratch.copyFrom(this.originScratch).addInPlace(this.offsetScratch);
         this.onNetworkShot?.({
-          muzzle: this.originScratch.add(this.fwdScratch.scale(0.45)),
-          endPoint: this.originScratch.add(this.fwdScratch.scale(cfg.range)),
+          muzzle: this.muzzleScratch,
+          endPoint: this.endScratch,
           weaponId: 'knife',
         });
       }
@@ -1231,7 +1240,7 @@ export class WeaponSystem {
     } else {
       this.normalScratch.copyFrom(this.fwdScratch).scaleInPlace(-1);
     }
-    const hitPoint = chosenPick.pickedPoint.clone();
+    const hitPoint = this.meleeHitScratch.copyFrom(chosenPick.pickedPoint);
 
     if (this.multiplayerMode) {
       const meta = chosenPick.pickedMesh.metadata as
@@ -1252,8 +1261,10 @@ export class WeaponSystem {
 
       this.audio.playKnifeHit(isTargetHit);
       this.spawnImpact(hitPoint, isTargetHit ? 'knife_character' : 'knife_env', this.normalScratch);
+      this.offsetScratch.copyFrom(this.fwdScratch).scaleInPlace(0.45);
+      this.muzzleScratch.copyFrom(this.originScratch).addInPlace(this.offsetScratch);
       this.onNetworkShot?.({
-        muzzle: this.originScratch.add(this.fwdScratch.scale(0.45)),
+        muzzle: this.muzzleScratch,
         endPoint: hitPoint,
         weaponId: 'knife',
         targetId: hitPlayerId,
@@ -1317,11 +1328,11 @@ export class WeaponSystem {
   ): void {
     const spread = this.computeCurrentSpread();
     this.originScratch.copyFrom(this.camera.globalPosition);
-    this.camera.getDirectionToRef(Vector3.Forward(), this.fwdScratch);
+    this.camera.getDirectionToRef(this.forwardAxis, this.fwdScratch);
     this.fwdScratch.normalize();
-    this.camera.getDirectionToRef(Vector3.Right(), this.rightScratch);
+    this.camera.getDirectionToRef(this.rightAxis, this.rightScratch);
     this.rightScratch.normalize();
-    this.camera.getDirectionToRef(Vector3.Up(), this.upScratch);
+    this.camera.getDirectionToRef(this.upAxis, this.upScratch);
     this.upScratch.normalize();
 
     const rig = this.models.get(this.activeId);
@@ -1333,11 +1344,13 @@ export class WeaponSystem {
     }
 
     const pelletCount = Math.max(1, cfg.pellets ?? 1);
-    const networkPellets: NetworkShotPellet[] = [];
+    const networkPellets: NetworkShotPellet[] | null =
+      this.multiplayerMode && pelletCount > 1 ? [] : null;
 
-    let primaryEndPoint = this.multiplayerMode
-      ? this.originScratch.add(this.fwdScratch.scale(cfg.range))
-      : this.endScratch;
+    if (this.multiplayerMode) {
+      this.offsetScratch.copyFrom(this.fwdScratch).scaleInPlace(cfg.range);
+      this.primaryEndScratch.copyFrom(this.originScratch).addInPlace(this.offsetScratch);
+    }
     let primaryTargetId: string | undefined;
     let primaryZone: HitZone | undefined;
 
@@ -1359,10 +1372,7 @@ export class WeaponSystem {
       this.shootRay.direction.copyFrom(this.dirScratch);
       this.shootRay.length = cfg.range;
 
-      const pick = this.scene.pickWithRay(
-        this.shootRay,
-        (mesh) => mesh.isPickable && mesh.isEnabled() && mesh !== this.player.collider
-      );
+      const pick = this.scene.pickWithRay(this.shootRay, this.rangePickPredicate);
 
       if (pick?.hit && pick.pickedPoint) {
         this.endScratch.copyFrom(pick.pickedPoint);
@@ -1372,7 +1382,7 @@ export class WeaponSystem {
       }
 
       if (this.multiplayerMode && p === 0) {
-        primaryEndPoint = this.endScratch.clone();
+        this.primaryEndScratch.copyFrom(this.endScratch);
       }
 
       this.spawnTracer(
@@ -1423,11 +1433,13 @@ export class WeaponSystem {
           primaryTargetId = hitPlayerId;
           primaryZone = hitZone;
         }
-        networkPellets.push({
-          endPoint: this.endScratch.clone(),
-          targetId: hitPlayerId,
-          zone: hitZone,
-        });
+        if (networkPellets) {
+          networkPellets.push({
+            endPoint: this.endScratch.clone(),
+            targetId: hitPlayerId,
+            zone: hitZone,
+          });
+        }
         continue;
       }
 
@@ -1495,12 +1507,12 @@ export class WeaponSystem {
 
     if (this.multiplayerMode) {
       this.onNetworkShot?.({
-        muzzle: this.muzzleScratch.clone(),
-        endPoint: primaryEndPoint,
+        muzzle: this.muzzleScratch,
+        endPoint: this.primaryEndScratch,
         weaponId: cfg.id,
         targetId: primaryTargetId,
         zone: primaryZone,
-        pellets: pelletCount > 1 ? networkPellets : undefined,
+        pellets: networkPellets ?? undefined,
       });
       return;
     }
@@ -1629,9 +1641,12 @@ export class WeaponSystem {
       slot.mesh.scaling.set(0.96, 1.08, 0.96);
     }
 
-    const right = this.camera.getDirection(Vector3.Right());
-    const up = this.camera.getDirection(Vector3.Up());
-    const forward = this.camera.getDirection(Vector3.Forward());
+    this.camera.getDirectionToRef(this.rightAxis, this.casingRightScratch);
+    this.camera.getDirectionToRef(this.upAxis, this.casingUpScratch);
+    this.camera.getDirectionToRef(this.forwardAxis, this.casingFwdScratch);
+    const right = this.casingRightScratch;
+    const up = this.casingUpScratch;
+    const forward = this.casingFwdScratch;
     const ejectSpeedR = kind === 'shotgunHull' ? 2.4 : 2.15;
     const ejectSpeedU = kind === 'shotgunHull' ? 1.85 : 1.65;
 
@@ -1773,8 +1788,11 @@ export class WeaponSystem {
     slot.active = true;
     slot.life = DECAL_LIFETIME_SEC;
     slot.maxLife = DECAL_LIFETIME_SEC;
-    slot.mesh.position.copyFrom(point).addInPlace(normal.scale(0.014));
-    slot.mesh.lookAt(point.add(normal.scale(2)));
+    this.offsetScratch.copyFrom(normal).scaleInPlace(0.014);
+    slot.mesh.position.copyFrom(point).addInPlace(this.offsetScratch);
+    this.offsetScratch.copyFrom(normal).scaleInPlace(2);
+    this.decalTargetScratch.copyFrom(point).addInPlace(this.offsetScratch);
+    slot.mesh.lookAt(this.decalTargetScratch);
     slot.mesh.rotation.z = Math.random() * Math.PI * 2;
     const s = 0.85 + Math.random() * 0.35;
     slot.mesh.scaling.set(s, s, 1);

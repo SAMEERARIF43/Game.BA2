@@ -21,7 +21,7 @@ import {
   getModeDefaultLimits,
   normalizeGameMode,
 } from '../game/gameModeRules';
-import { MAP_LIST } from '../maps/MapManager';
+import { MAP_CATALOG_LIST as MAP_LIST } from '../maps/mapCatalog';
 import {
   CHAT_MAX_LENGTH,
   ChatChannel,

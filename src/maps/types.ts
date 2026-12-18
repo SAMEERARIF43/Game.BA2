@@ -1,4 +1,4 @@
-import { BaseTexture, Light, Material, TransformNode, Vector3 } from '@babylonjs/core';
+import type { BaseTexture, Light, Material, TransformNode, Vector3 } from '@babylonjs/core';
 
 export type MapId = 'urban' | 'desert' | 'industrial' | 'forest';
 

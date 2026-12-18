@@ -1,67 +1,9 @@
 import { Material, MeshBuilder, Vector3 } from '@babylonjs/core';
-import { MapBuildContext } from './mapHelpers';
+import { MAP_CATALOG_REGISTRY } from './mapCatalog';
+import { hydrateMapDefinition, MapBuildContext } from './mapHelpers';
 import { MapDefinition } from './types';
 
-export const URBAN_MAP_DEF: MapDefinition = {
-  id: 'urban',
-  name: 'Urban Strike',
-  tagline: 'Contested city avenue with enterable storefronts, rooftop ramps, and armored vehicle cover.',
-  environmentLabel: 'Metropolitan District',
-  engagementRange: 'Close – Medium',
-  skyHex: '#4b5c70',
-  skyZenithHex: '#253447',
-  skyHorizonHex: '#6e8196',
-  fogHex: '#506275',
-  fogDensity: 0.0056,
-  sunDirection: new Vector3(-0.45, -0.82, -0.35),
-  sunPosition: new Vector3(26, 40, 20),
-  sunColorHex: '#edf2fa',
-  sunIntensity: 1.72,
-  ambientIntensity: 0.56,
-  ambientGroundHex: '#282d35',
-  accentHex: '#3b82f6',
-  exposure: 1.12,
-  contrast: 1.2,
-  blueSpawns: [
-    new Vector3(-22, 1.0, -20),
-    new Vector3(-14, 1.0, -23),
-    new Vector3(0, 1.0, -23),
-    new Vector3(14, 1.0, -22),
-    new Vector3(22, 1.0, -19),
-  ],
-  redSpawns: [
-    new Vector3(-22, 1.0, 20),
-    new Vector3(-14, 1.0, 23),
-    new Vector3(0, 1.0, 23),
-    new Vector3(14, 1.0, 22),
-    new Vector3(22, 1.0, 19),
-  ],
-  waypoints: [
-    new Vector3(-18, 0.2, -16),
-    new Vector3(0, 0.2, -17),
-    new Vector3(18, 0.2, -16),
-    new Vector3(-21, 0.2, -6),
-    new Vector3(-8, 0.2, -8),
-    new Vector3(7, 0.2, -8),
-    new Vector3(21, 0.2, -6),
-    new Vector3(-14, 0.2, 0),
-    new Vector3(0, 0.2, -1),
-    new Vector3(14, 0.2, 0),
-    new Vector3(-21, 0.2, 6),
-    new Vector3(-8, 0.2, 8),
-    new Vector3(7, 0.2, 8),
-    new Vector3(21, 0.2, 6),
-    new Vector3(-18, 0.2, 16),
-    new Vector3(0, 0.2, 17),
-    new Vector3(18, 0.2, 16),
-    new Vector3(-13, 3.3, 0),
-  ],
-  bombSites: [
-    { id: 'A', label: 'Site A', position: new Vector3(-8, 0, 8), radius: 4.5 },
-    { id: 'B', label: 'Site B', position: new Vector3(20.5, 0, 6), radius: 4.5 },
-  ],
-  previewCameraTarget: new Vector3(0, 2.2, 0),
-};
+export const URBAN_MAP_DEF: MapDefinition = hydrateMapDefinition(MAP_CATALOG_REGISTRY.urban);
 
 export const urbanMap = URBAN_MAP_DEF;
 

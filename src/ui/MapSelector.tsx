@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Crosshair } from 'lucide-react';
-import { MAP_LIST } from '../maps/MapManager';
+import { MAP_CATALOG_LIST as MAP_LIST } from '../maps/mapCatalog';
 import { MapId } from '../maps/types';
 import { MapPreview, MapPreviewMode, MapViewModeToggle } from './MapPreview';
 

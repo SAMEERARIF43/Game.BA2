@@ -14,11 +14,28 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: 'es2022',
+      chunkSizeWarningLimit: 7600,
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('vite/preload-helper')) {
+              return 'vendor-ui';
+            }
+            if (!id.includes('node_modules')) return undefined;
             if (id.includes('@babylonjs')) {
               return 'babylon';
+            }
+            if (id.includes('@colyseus')) {
+              return 'colyseus';
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('\\react\\') ||
+              id.includes('/react-dom/') ||
+              id.includes('\\react-dom\\') ||
+              id.includes('lucide-react')
+            ) {
+              return 'vendor-ui';
             }
             return undefined;
           },

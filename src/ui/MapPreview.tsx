@@ -6,7 +6,7 @@ import {
   worldSizeToMinimapPercent,
   worldToMinimapPercent,
 } from '../game/minimap';
-import { MAP_REGISTRY } from '../maps/MapManager';
+import { MAP_CATALOG_REGISTRY as MAP_REGISTRY } from '../maps/mapCatalog';
 import { MapId } from '../maps/types';
 import { previewMapAmbient } from '../game/AudioEngine';
 

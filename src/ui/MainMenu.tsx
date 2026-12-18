@@ -36,7 +36,10 @@ import {
   WEAPONS,
 } from '../game/types';
 import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
-import { MAP_LIST, MAP_REGISTRY } from '../maps/MapManager';
+import {
+  MAP_CATALOG_LIST as MAP_LIST,
+  MAP_CATALOG_REGISTRY as MAP_REGISTRY,
+} from '../maps/mapCatalog';
 import { MapPreview, MapPreviewMode, MapViewModeToggle } from './MapPreview';
 import { TacticalEquipmentPreview, WeaponPreview } from './WeaponPreview';
 import { MapId } from '../maps/types';

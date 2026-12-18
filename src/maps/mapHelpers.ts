@@ -19,11 +19,32 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { BuiltMapResources, MapDefinition } from './types';
+import { MapCatalogEntry } from './mapCatalog';
 import {
   applyProceduralSurfaceToMaterial,
   SurfacePresetId,
   SurfaceTextureOptions,
 } from '../game/proceduralTextures';
+
+export function hydrateMapDefinition(entry: MapCatalogEntry): MapDefinition {
+  return {
+    ...entry,
+    sunDirection: new Vector3(entry.sunDirection.x, entry.sunDirection.y, entry.sunDirection.z),
+    sunPosition: new Vector3(entry.sunPosition.x, entry.sunPosition.y, entry.sunPosition.z),
+    blueSpawns: entry.blueSpawns.map((p) => new Vector3(p.x, p.y, p.z)),
+    redSpawns: entry.redSpawns.map((p) => new Vector3(p.x, p.y, p.z)),
+    waypoints: entry.waypoints.map((p) => new Vector3(p.x, p.y, p.z)),
+    bombSites: entry.bombSites.map((s) => ({
+      ...s,
+      position: new Vector3(s.position.x, s.position.y, s.position.z),
+    })),
+    previewCameraTarget: new Vector3(
+      entry.previewCameraTarget.x,
+      entry.previewCameraTarget.y,
+      entry.previewCameraTarget.z
+    ),
+  };
+}
 
 function hash2D(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
