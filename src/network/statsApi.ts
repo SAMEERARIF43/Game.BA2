@@ -65,21 +65,38 @@ function getMetaEnv(): Record<string, string | undefined> | undefined {
   return (import.meta as { env?: Record<string, string | undefined> }).env;
 }
 
-export function resolveStatsApiBaseUrl(): string {
-  const custom = getMetaEnv()?.VITE_COLYSEUS_URL?.trim();
-  if (custom) {
-    if (custom.startsWith('wss://')) {
-      return `https://${custom.slice(6).replace(/\/+$/, '')}`;
-    }
-    if (custom.startsWith('ws://')) {
-      return `http://${custom.slice(5).replace(/\/+$/, '')}`;
-    }
-    if (custom.startsWith('https://') || custom.startsWith('http://')) {
-      return custom.replace(/\/+$/, '');
+// Endpoints are fixed route names. Pass any dynamic IDs separately as path segments.
+export function buildStatsApiUrl(base: string | undefined, endpoint: string, ...ids: string[]): string {
+  const raw = base?.trim() ?? '';
+  let origin = '';
+  let prefix = '';
+  if (!/[\\?#\s]/.test(raw)) {
+    if (/^\/(?!\/)/.test(raw)) {
+      prefix = raw;
+    } else if (/^(https?|wss?):\/\/[^/]/i.test(raw)) {
+      try {
+        const url = new URL(raw);
+        if (!url.username && !url.password) {
+          origin = url.origin.replace(/^ws/, 'http');
+          prefix = url.pathname;
+        }
+      } catch {
+        // Invalid configuration uses the same-origin API.
+      }
     }
   }
-  if (typeof window === 'undefined') return '/api';
-  return '/api';
+
+  const parts = [prefix, 'api', endpoint].join('/').split('/').filter(Boolean);
+  const path = parts.filter((part, i) => part !== 'api' || parts[i - 1] !== 'api');
+  for (const id of ids) {
+    // Browsers collapse both literal dots and %2E in standalone navigation segments.
+    path.push(id === '.' || id === '..' ? '%252E'.repeat(id.length) : encodeURIComponent(id));
+  }
+  return origin + '/' + path.join('/');
+}
+
+export function resolveStatsApiBaseUrl(endpoint = ''): string {
+  return buildStatsApiUrl(getMetaEnv()?.VITE_COLYSEUS_URL, endpoint);
 }
 
 async function requestJson(
@@ -117,8 +134,7 @@ export async function ensurePlayerIdentity(
   const stored = loadPlayerIdentity();
   if (stored) return stored;
 
-  const baseUrl = resolveStatsApiBaseUrl();
-  const result = await requestJson(`${baseUrl}/api/players`, {
+  const result = await requestJson(resolveStatsApiBaseUrl('players'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -141,8 +157,7 @@ export async function ensurePlayerIdentity(
 
 export async function fetchCareerProfile(token: string): Promise<CareerProfile | null> {
   if (!/^[0-9a-f]{64}$/i.test(token)) return null;
-  const baseUrl = resolveStatsApiBaseUrl();
-  const result = await requestJson(`${baseUrl}/api/me`, {
+  const result = await requestJson(resolveStatsApiBaseUrl('me'), {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (result.status === 401) {
@@ -158,8 +173,7 @@ export async function syncPlayerLoadout(
   loadout: PlayerLoadoutInput
 ): Promise<boolean> {
   if (!/^[0-9a-f]{64}$/i.test(token)) return false;
-  const baseUrl = resolveStatsApiBaseUrl();
-  const result = await requestJson(`${baseUrl}/api/me/loadout`, {
+  const result = await requestJson(resolveStatsApiBaseUrl('me/loadout'), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -173,9 +187,8 @@ export async function syncPlayerLoadout(
 
 export async function fetchLeaderboard(limit = 25): Promise<LeaderboardEntry[] | null> {
   const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-  const baseUrl = resolveStatsApiBaseUrl();
   const result = await requestJson(
-    `${baseUrl}/api/leaderboard?limit=${encodeURIComponent(String(boundedLimit))}`
+    `${resolveStatsApiBaseUrl('leaderboard')}?limit=${encodeURIComponent(String(boundedLimit))}`
   );
   if (!result.ok || !Array.isArray(result.body)) return null;
   return result.body as LeaderboardEntry[];
