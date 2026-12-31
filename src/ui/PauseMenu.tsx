@@ -8,7 +8,6 @@ import {
   GUN_IDS,
   GameSettings,
   GunId,
-  HudState,
   KNIFE_CHARMS,
   KNIFE_CHARM_IDS,
   KnifeCharmId,
@@ -17,13 +16,14 @@ import {
   TacticalEquipmentId,
   WEAPONS,
 } from '../game/types';
+import { ONLINE_COMBAT, onlineEquipment, type CombatHud } from '../multiplayer/types';
 import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
 import { DEFAULT_KEYBINDINGS, formatKeyCode } from '../settings/keybindings';
 import { SettingsPanel } from './SettingsPanel';
 import { TacticalEquipmentPreview, WeaponPreview } from './WeaponPreview';
 
 interface PauseMenuProps {
-  hud: HudState;
+  hud: CombatHud;
   settings: GameSettings;
   isMultiplayer?: boolean;
   onResume: () => void;
@@ -80,14 +80,17 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
     }
   }, [showSettings]);
 
+  const mode = hud.gameMode ?? hud.match.mode ?? 'tdm';
   const activeCharacter = CHARACTERS[hud.selectedCharacterId];
   const equippedGun = WEAPONS[hud.equippedGunId];
   const queuedGun = WEAPONS[hud.queuedGunId];
   const selectedCharm = KNIFE_CHARMS[hud.knifeCharmId];
-  const equippedTacticalId = normalizeTacticalEquipmentId(
+  const resolveTactical = isMultiplayer ? onlineEquipment : normalizeTacticalEquipmentId;
+  const options = isMultiplayer ? ONLINE_COMBAT.equipment : TACTICAL_EQUIPMENT_IDS;
+  const equippedTacticalId = resolveTactical(
     hud.tacticalEquipmentId ?? settings.tacticalEquipmentId
   );
-  const queuedTacticalId = normalizeTacticalEquipmentId(
+  const queuedTacticalId = resolveTactical(
     hud.queuedTacticalEquipmentId ?? equippedTacticalId
   );
   const equippedTactical = TACTICAL_EQUIPMENT[equippedTacticalId];
@@ -135,16 +138,26 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               {isMultiplayer ? 'Match Menu' : 'Match Paused'}
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              {hud.match.mapName} · Blue {hud.match.blueScore} — Red {hud.match.redScore}
+              {hud.match.mapName} · {mode === 'ffa'
+                ? `Free-For-All · ${hud.eliminations} kills`
+                : `Blue ${hud.match.blueScore} — Red ${hud.match.redScore} · You are ${hud.localTeam === 'red' ? 'Red' : 'Blue'}`}
             </p>
           </div>
           <span className="font-mono-tabular text-xs text-slate-400">
-            Score Limit {hud.match.killLimit}
+            {mode === 'bomb' ? 'Rounds to Win' : 'Score Limit'} {hud.match.killLimit}
           </span>
         </div>
 
         {!showSettings ? (
           <>
+            {hud.pointerLockFailed && (
+              <p role="alert" className="mt-3 text-sm text-amber-200">
+                Mouse capture was blocked. Click Resume to retry. If it keeps failing, open the game in a desktop browser.
+              </p>
+            )}
+            {isMultiplayer && (
+              <p className="mt-2 text-xs text-slate-300">The online match is still running.</p>
+            )}
             <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
                 ref={resumeButtonRef}
@@ -368,7 +381,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                   </span>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {TACTICAL_EQUIPMENT_IDS.map((tacId) => {
+                  {options.map((tacId) => {
                     const tac = TACTICAL_EQUIPMENT[tacId];
                     const isEquipped = equippedTacticalId === tacId;
                     const isQueued = queuedTacticalId === tacId;

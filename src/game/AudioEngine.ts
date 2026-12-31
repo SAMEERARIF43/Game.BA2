@@ -1,5 +1,34 @@
 import { MapId } from '../maps/types';
-import { WeaponId } from './types';
+import type { WeaponId } from './types';
+import type { LobbyPlayerInfo } from '../multiplayer/types';
+
+type Point = { x: number; y: number; z: number };
+type SoundProbe = (x: number, y: number, z: number) => boolean;
+type Emitter = Point & { stride: number; lastMotion: number; lastShot: number; lastStep: number; seen: boolean };
+type SpatialVoice = {
+  id: string;
+  input: GainNode;
+  nodes: AudioNode[];
+  sources: Set<AudioScheduledSourceNode>;
+  timeout?: ReturnType<typeof setTimeout>;
+};
+
+const MAX_VOICES = 16;
+const STEP_PITCH = { concrete: 210 };
+const validPoint = (v: Point) => Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z) &&
+  Math.max(Math.abs(v.x), Math.abs(v.y), Math.abs(v.z)) <= 1000;
+const volume = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+
+// Babylon uses +Z forward. Reflect Z for both the listener and all emitters.
+function position(node: AudioListener | PannerNode, x: number, y: number, z: number): void {
+  if (node.positionX) {
+    node.positionX.value = x;
+    node.positionY.value = y;
+    node.positionZ.value = -z;
+  } else {
+    node.setPosition(x, y, -z);
+  }
+}
 
 export type AmbientEnvironment = 'menu' | MapId;
 
@@ -26,14 +55,28 @@ export class AudioEngine {
   private ambientOscB: OscillatorNode | null = null;
   private ambientOscGain: GainNode | null = null;
 
+  private readonly voices = new Set<SpatialVoice>();
+  private readonly emitters = new Map<string, Emitter>();
+  private readonly ear = { x: 0, y: 0, z: 0 };
+  private listening = false;
+  private spatialBus: DynamicsCompressorNode | null = null;
+  private burstTokens = 10;
+  private lastRefill = 0;
+  private resuming = false;
+
   public unlock(): void {
+    if (typeof window === 'undefined') return;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
 
-      this.ctx = new AudioCtx();
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        return;
+      }
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
@@ -51,8 +94,13 @@ export class AudioEngine {
       this.ambientNoiseBuffer = this.createNoiseBuffer(this.ctx, 2.5);
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx.state === 'suspended' && !this.resuming) {
+      this.resuming = true;
+      try {
+        void this.ctx.resume().catch(() => {}).finally(() => { this.resuming = false; });
+      } catch {
+        this.resuming = false;
+      }
     }
 
     if (!this.ambientStarted && this.ctx && this.musicGain && this.ambientNoiseBuffer) {
@@ -67,11 +115,12 @@ export class AudioEngine {
     muted: boolean,
     sfxEnabled = true
   ): void {
-    this.masterVolume = Math.max(0, Math.min(1, masterVolume));
-    this.sfxVolume = Math.max(0, Math.min(1, sfxVolume));
-    this.musicVolume = Math.max(0, Math.min(1, musicVolume));
+    this.masterVolume = volume(masterVolume);
+    this.sfxVolume = volume(sfxVolume);
+    this.musicVolume = volume(musicVolume);
     this.muted = muted;
     this.sfxEnabled = sfxEnabled;
+    if (muted || !sfxEnabled) this.stopVoices();
 
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
@@ -100,6 +149,7 @@ export class AudioEngine {
   }
 
   public setAmbientEnvironment(env: AmbientEnvironment): void {
+    if (env !== this.ambientEnv) this.clearSpatial();
     this.ambientEnv = env;
     this.applyAmbientProfile();
   }
@@ -117,35 +167,215 @@ export class AudioEngine {
     this.unlock();
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted || !this.sfxEnabled) return;
 
-    const now = this.ctx.currentTime;
+    this.synthesizeShot(weaponId, this.ctx.currentTime);
+  }
+
+  private synthesizeShot(weaponId: WeaponId, now: number, voice?: SpatialVoice): void {
     const p = this.getPitchVariance(0.035);
 
     if (weaponId === 'shotgun') {
       // Heavy 12-gauge blast + chambered pump-action rack at +220ms
-      this.triggerNoiseBurst(now, 0.22, 1180 * p, 0.52, 0.96);
-      this.triggerTone(now, 138 * p, 34 * p, 0.18, 'triangle', 0.82);
-      this.triggerTone(now, 240 * p, 58 * p, 0.09, 'sawtooth', 0.36);
-      this.triggerTone(now + 0.22, 520 * p, 780 * p, 0.04, 'triangle', 0.18);
-      this.triggerTone(now + 0.28, 760 * p, 480 * p, 0.045, 'square', 0.14);
+      this.triggerNoiseBurst(now, 0.22, 1180 * p, 0.52, 0.96, voice);
+      this.triggerTone(now, 138 * p, 34 * p, 0.18, 'triangle', 0.82, voice);
+      this.triggerTone(now, 240 * p, 58 * p, 0.09, 'sawtooth', 0.36, voice);
+      this.triggerTone(now + 0.22, 520 * p, 780 * p, 0.04, 'triangle', 0.18, voice);
+      this.triggerTone(now + 0.28, 760 * p, 480 * p, 0.045, 'square', 0.14, voice);
     } else if (weaponId === 'ak47') {
       // Heavy 7.62mm supersonic crack + deep metallic bolt punch
-      this.triggerNoiseBurst(now, 0.16, 1620 * p, 0.68, 0.88);
-      this.triggerTone(now, 152 * p, 39 * p, 0.13, 'triangle', 0.72);
-      this.triggerTone(now, 285 * p, 95 * p, 0.06, 'sawtooth', 0.3);
+      this.triggerNoiseBurst(now, 0.16, 1620 * p, 0.68, 0.88, voice);
+      this.triggerTone(now, 152 * p, 39 * p, 0.13, 'triangle', 0.72, voice);
+      this.triggerTone(now, 285 * p, 95 * p, 0.06, 'sawtooth', 0.3, voice);
     } else if (weaponId === 'smg') {
       // Fast tight 9mm vector submachine snap
-      this.triggerNoiseBurst(now, 0.075, 1320 * p, 1.35, 0.56);
-      this.triggerTone(now, 175 * p, 64 * p, 0.06, 'triangle', 0.44);
+      this.triggerNoiseBurst(now, 0.075, 1320 * p, 1.35, 0.56, voice);
+      this.triggerTone(now, 175 * p, 64 * p, 0.06, 'triangle', 0.44, voice);
     } else if (weaponId === 'sniper') {
       // High-caliber .50 BMG sniper blast: explosive crack + sub-bass shockwave
-      this.triggerNoiseBurst(now, 0.26, 2100 * p, 0.65, 0.92);
-      this.triggerTone(now, 115 * p, 28 * p, 0.3, 'triangle', 0.82);
-      this.triggerTone(now, 260 * p, 52 * p, 0.16, 'sawtooth', 0.42);
+      this.triggerNoiseBurst(now, 0.26, 2100 * p, 0.65, 0.92, voice);
+      this.triggerTone(now, 115 * p, 28 * p, 0.3, 'triangle', 0.82, voice);
+      this.triggerTone(now, 260 * p, 52 * p, 0.16, 'sawtooth', 0.42, voice);
     } else {
       // Crisp tactical .45 ACP sidearm snap
-      this.triggerNoiseBurst(now, 0.13, 1780 * p, 0.95, 0.74);
-      this.triggerTone(now, 205 * p, 54 * p, 0.1, 'sawtooth', 0.42);
+      this.triggerNoiseBurst(now, 0.13, 1780 * p, 0.95, 0.74, voice);
+      this.triggerTone(now, 205 * p, 54 * p, 0.1, 'sawtooth', 0.42, voice);
     }
+  }
+
+  public syncListener(eye: Point, forward: Point, up: Point): void {
+    const listener = this.ctx?.listener;
+    this.listening = false;
+    if (!listener || this.ctx?.state !== 'running' || !validPoint(eye) ||
+        !validPoint(forward) || !validPoint(up)) return;
+    const cross = Math.hypot(forward.y * up.z - forward.z * up.y,
+      forward.z * up.x - forward.x * up.z, forward.x * up.y - forward.y * up.x);
+    if (cross < 1e-5) return;
+    position(listener, eye.x, eye.y, eye.z);
+    if (listener.forwardX) {
+      listener.forwardX.value = forward.x;
+      listener.forwardY.value = forward.y;
+      listener.forwardZ.value = -forward.z;
+      listener.upX.value = up.x;
+      listener.upY.value = up.y;
+      listener.upZ.value = -up.z;
+    } else {
+      listener.setOrientation(forward.x, forward.y, -forward.z, up.x, up.y, -up.z);
+    }
+    this.ear.x = eye.x;
+    this.ear.y = eye.y;
+    this.ear.z = eye.z;
+    this.listening = true;
+  }
+
+  public syncRemotePlayers(
+    players: readonly LobbyPlayerInfo[], localId: string, grounded: SoundProbe, blocked: SoundProbe
+  ): void {
+    const now = this.ctx?.currentTime ?? 0;
+    for (const actor of this.emitters.values()) actor.seen = false;
+    for (const p of players) {
+      if (p.id === localId || !p.isAlive || !validPoint(p)) continue;
+      const actor = this.emitters.get(p.id);
+      if (!actor) {
+        this.emitters.set(p.id, {
+          x: p.x, y: p.y, z: p.z, stride: 0, lastMotion: now, lastShot: -Infinity, lastStep: -Infinity, seen: true,
+        });
+        continue;
+      }
+      actor.seen = true;
+      const distance = Math.hypot(p.x - actor.x, p.z - actor.z);
+      const rise = p.y - actor.y;
+      actor.x = p.x;
+      actor.y = p.y;
+      actor.z = p.z;
+      // Room poses are sampled at 20 Hz. Ignore network jitter, slides and discontinuities.
+      if (now - actor.lastMotion > 0.25) actor.stride = 0;
+      if (distance > 2 || Math.abs(rise) > 0.25 || p.stance === 'slide') {
+        actor.stride = 0;
+        continue;
+      }
+      // Pose sends and room patches are not phase locked. A duplicate patch
+      // between real movements must not erase the footfall in progress.
+      if (distance < 0.01) continue;
+      actor.lastMotion = now;
+      const sprint = p.stance === 'sprint', crouch = p.stance === 'crouch';
+      const stride = sprint ? 2.55 : crouch ? 1.75 : 2.05;
+      actor.stride += distance;
+      if (actor.stride < stride) continue;
+      actor.stride -= stride;
+      // No grounded bit in the protocol. Probe the actual floor only on a potential footfall.
+      if (!this.listening || !grounded(p.x, p.y, p.z)) {
+        actor.stride = 0;
+        continue;
+      }
+      const voice = this.openVoice(p.id, actor, true, blocked);
+      if (voice) this.synthesizeStep(sprint, crouch, this.ctx!.currentTime, voice);
+    }
+    for (const [id, actor] of this.emitters) {
+      if (actor.seen) continue;
+      this.stopVoices(id);
+      this.emitters.delete(id);
+    }
+  }
+
+  public playRemoteShot(id: string, weapon: WeaponId, blocked: SoundProbe): void {
+    const actor = this.emitters.get(id);
+    if (!actor || weapon === 'knife') return;
+    const voice = this.openVoice(id, actor, false, blocked);
+    if (voice) this.synthesizeShot(weapon, this.ctx!.currentTime, voice);
+  }
+
+  private openVoice(id: string, actor: Emitter, step: boolean, blocked: SoundProbe): SpatialVoice | null {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.listening || !this.sfxGain || !this.noiseBuffer ||
+        this.muted || !this.sfxEnabled || !this.masterVolume || !this.sfxVolume ||
+        this.voices.size >= MAX_VOICES) return null;
+    const now = ctx.currentTime;
+    const y = actor.y + (step ? 0.15 : 1.35);
+    const distance = Math.hypot(actor.x - this.ear.x, y - this.ear.y, actor.z - this.ear.z);
+    const range = step ? 26 : 75;
+    if (!Number.isFinite(distance) || distance >= range ||
+        (step ? now - actor.lastStep < 0.16 : now - actor.lastShot < 0.05)) return null;
+
+    // Ten simultaneous onsets, then 144/s across the entire room. Seven SMGs need 112/s.
+    this.burstTokens = Math.min(10, this.burstTokens + Math.max(0, now - this.lastRefill) * 144);
+    this.lastRefill = now;
+    if (this.burstTokens < 1) return null;
+    this.burstTokens--;
+    if (step) actor.lastStep = now;
+    else actor.lastShot = now;
+
+    if (!this.spatialBus) {
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.ratio.value = 12;
+      limiter.knee.value = 6;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.12;
+      limiter.connect(this.sfxGain);
+      this.spatialBus = limiter;
+    }
+    const pan = ctx.createPanner();
+    pan.panningModel = 'HRTF';
+    pan.distanceModel = 'inverse';
+    pan.refDistance = step ? 2 : 3;
+    pan.maxDistance = range;
+    pan.rolloffFactor = 1;
+    position(pan, actor.x, y, actor.z);
+    pan.connect(this.spatialBus);
+    const input = ctx.createGain();
+    const voice: SpatialVoice = { id, input, nodes: [input, pan], sources: new Set() };
+    const occluded = blocked(actor.x, y, actor.z);
+    input.gain.value = (step ? 0.72 : 0.32) * (occluded ? 0.35 : 1);
+    if (occluded) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1100;
+      filter.Q.value = 0.7;
+      voice.nodes.push(filter);
+      input.connect(filter);
+      filter.connect(pan);
+    } else {
+      input.connect(pan);
+    }
+    this.voices.add(voice);
+    // The longest profile ends at 335 ms. Also release if autoplay suspension stalls the audio clock.
+    voice.timeout = setTimeout(() => this.releaseVoice(voice), 600);
+    return voice;
+  }
+
+  private trackSource(voice: SpatialVoice, src: AudioScheduledSourceNode, gain: GainNode, filter?: BiquadFilterNode): void {
+    voice.nodes.push(src, gain);
+    if (filter) voice.nodes.push(filter);
+    voice.sources.add(src);
+    src.onended = () => {
+      voice.sources.delete(src);
+      if (!voice.sources.size) this.releaseVoice(voice);
+    };
+  }
+
+  private releaseVoice(voice: SpatialVoice): void {
+    if (!this.voices.delete(voice)) return;
+    clearTimeout(voice.timeout);
+    for (const source of voice.sources) {
+      source.onended = null;
+      source.stop();
+    }
+    for (const node of voice.nodes) node.disconnect();
+  }
+
+  private stopVoices(id?: string): void {
+    for (const voice of this.voices) {
+      if (id === undefined || voice.id === id) this.releaseVoice(voice);
+    }
+  }
+
+  public clearSpatial(): void {
+    this.stopVoices();
+    this.spatialBus?.disconnect();
+    this.spatialBus = null;
+    this.listening = false;
+    this.emitters.clear();
+    this.burstTokens = 10;
+    this.lastRefill = 0;
   }
 
   public playKnifeSlash(): void {
@@ -312,13 +542,17 @@ export class AudioEngine {
     this.triggerTone(now + 0.14, 62, 34, 0.10, 'sine', 0.32);
   }
 
-  public playFootstep(sprinting: boolean, crouching = false): void {
+  public playFootstep(sprinting: boolean, crouching = false, surface: keyof typeof STEP_PITCH = 'concrete'): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted || !this.sfxEnabled) return;
-    const now = this.ctx.currentTime;
-    const pitch = (crouching ? 165 : 210) + Math.random() * 55;
+    this.synthesizeStep(sprinting, crouching, this.ctx.currentTime, undefined, surface);
+  }
+
+  private synthesizeStep(sprinting: boolean, crouching: boolean, now: number, voice?: SpatialVoice,
+    surface: keyof typeof STEP_PITCH = 'concrete'): void {
+    const pitch = (crouching ? 165 : STEP_PITCH[surface]) + Math.random() * 55;
     const gain = crouching ? 0.08 : sprinting ? 0.24 : 0.15;
-    this.triggerNoiseBurst(now, 0.055, pitch, 1.15, gain);
-    this.triggerTone(now, 92, 48, 0.04, 'sine', gain * 0.7);
+    this.triggerNoiseBurst(now, 0.055, pitch, 1.15, gain, voice);
+    this.triggerTone(now, 92, 48, 0.04, 'sine', gain * 0.7, voice);
   }
 
   public playJump(): void {
@@ -658,7 +892,8 @@ export class AudioEngine {
     duration: number,
     filterFreq: number,
     q: number,
-    peakGain: number
+    peakGain: number,
+    voice?: SpatialVoice
   ): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
 
@@ -676,7 +911,8 @@ export class AudioEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(voice?.input ?? this.sfxGain);
+    if (voice) this.trackSource(voice, src, gain, filter);
 
     src.start(startTime);
     src.stop(startTime + duration + 0.01);
@@ -688,7 +924,8 @@ export class AudioEngine {
     freqEnd: number,
     duration: number,
     type: OscillatorType,
-    peakGain: number
+    peakGain: number,
+    voice?: SpatialVoice
   ): void {
     if (!this.ctx || !this.sfxGain) return;
 
@@ -702,7 +939,8 @@ export class AudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
 
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(voice?.input ?? this.sfxGain);
+    if (voice) this.trackSource(voice, osc, gain);
 
     osc.start(startTime);
     osc.stop(startTime + duration + 0.01);
@@ -720,6 +958,7 @@ export class AudioEngine {
   }
 
   public dispose(): void {
+    this.clearSpatial();
     try {
       this.ambientNoiseSrc?.stop();
       this.ambientOscA?.stop();
@@ -733,7 +972,7 @@ export class AudioEngine {
     this.ambientStarted = false;
 
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.masterGain = null;
       this.sfxGain = null;

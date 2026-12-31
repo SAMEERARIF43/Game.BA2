@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   Color3,
   Color4,
   Constants,
@@ -11,6 +12,7 @@ import {
   Mesh,
   MeshBuilder,
   PointLight,
+  Ray,
   Scene,
   ShadowGenerator,
   StandardMaterial,
@@ -24,6 +26,13 @@ import { MapDefinition, MapId, TeamId } from '../maps/types';
 import { MatchManager, RESPAWN_DELAY_SEC } from '../match/MatchManager';
 import { RemotePlayerRenderer } from '../multiplayer/RemotePlayerRenderer';
 import {
+  ONLINE_COMBAT,
+  onlineEquipment,
+  type CombatHud,
+  type AmmoUpdate,
+  type GrenadeEvent,
+  type ReloadIntent,
+  type ThrowIntent,
   LobbyRoomSnapshot,
   NetworkDamagedEvent,
   NetworkHitConfirmEvent,
@@ -67,7 +76,7 @@ import {
   createOperatorPalette,
   updateOperatorPaletteTeamColor,
 } from './OperatorMeshBuilder';
-import { TacticalEffectsManager } from './tacticalEffects';
+import { TacticalEffectsManager, type SmokeCloudEffect } from './tacticalEffects';
 import { PingSystem, resolvePingRaycast } from './PingSystem';
 import { PlayerController } from './PlayerController';
 import { ARENA_HALF_EXTENT } from './minimap';
@@ -81,6 +90,7 @@ import {
   GameMode,
   isHostile as checkActorsHostile,
   normalizeGameMode,
+  quickMatchLimit,
   sortFfaParticipants,
 } from './gameModeRules';
 import {
@@ -155,10 +165,13 @@ export interface InitProgressState {
 }
 
 export interface EngineCallbacks {
-  onHudUpdate: (hud: HudState) => void;
+  onHudUpdate: (hud: CombatHud) => void;
   onContextLost: (lost: boolean) => void;
   onInitProgress?: (state: InitProgressState) => void;
+  onMultiplayerReload?: (intent: ReloadIntent) => void;
+  onMultiplayerThrow?: (intent: ThrowIntent) => void;
   onMultiplayerShot?: (payload: {
+    sequence?: number;
     muzzleX: number;
     muzzleY: number;
     muzzleZ: number;
@@ -208,6 +221,49 @@ const STUN_SPHERE_COLOR = new Color3(0.35, 1.85, 1.25);
 const STUN_RING_COLOR = new Color3(0.2, 1.35, 0.9);
 const HIGHLIGHT_X_AXIS = new Vector3(1, 0, 0);
 
+// Cache solid map meshes once per match. Reuse a ray for admitted sounds.
+export class SpatialAudioGeometry {
+  private solids: AbstractMesh[] = [];
+  private readonly ray = new Ray(Vector3.Zero(), Vector3.Zero());
+  readonly eye = Vector3.Zero();
+
+  load(scene: Scene, localCollider: Mesh): void {
+    this.solids = scene.meshes.filter(m => m.checkCollisions && m !== localCollider &&
+      !m.metadata?.isBot && !m.metadata?.isRemotePlayer);
+    for (const mesh of this.solids) mesh.computeWorldMatrix(true);
+  }
+
+  clear(): void {
+    this.solids.length = 0;
+  }
+
+  readonly blocked = (x: number, y: number, z: number): boolean => {
+    const { ray, eye } = this;
+    ray.origin.copyFrom(eye);
+    ray.direction.set(x - eye.x, y - eye.y, z - eye.z);
+    ray.length = ray.direction.length() - 0.08;
+    if (ray.length <= 0) return false;
+    ray.direction.normalize();
+    return this.hitsSolid();
+  };
+
+  readonly grounded = (x: number, y: number, z: number): boolean => {
+    this.ray.origin.set(x, y + 0.22, z);
+    this.ray.direction.set(0, -1, 0);
+    this.ray.length = 0.36;
+    return this.hitsSolid();
+  };
+
+  private hitsSolid(): boolean {
+    for (const mesh of this.solids) {
+      const box = mesh.getBoundingInfo().boundingBox;
+      if (this.ray.intersectsBoxMinMax(box.minimumWorld, box.maximumWorld) &&
+          mesh.isEnabled() && this.ray.intersectsMesh(mesh, true).hit) return true;
+    }
+    return false;
+  }
+}
+
 export class EngineManager {
   private canvas: HTMLCanvasElement;
   private engine: Engine;
@@ -221,6 +277,10 @@ export class EngineManager {
   private renderPipeline: DefaultRenderingPipeline | null = null;
 
   private audio: AudioEngine;
+  private readonly soundGeometry = new SpatialAudioGeometry();
+  private readonly soundForward = Vector3.Zero();
+  private readonly soundUp = Vector3.Zero();
+  private readonly upAxis = Vector3.Up();
   private mapManager: MapManager;
   private matchManager: MatchManager;
   private botManager: BotManager;
@@ -298,6 +358,8 @@ export class EngineManager {
   private scorePopups: ScorePopup[] = [];
   private scorePopupSeq = 0;
   private tacticalEffects!: TacticalEffectsManager;
+  private readonly onlineSmoke = new Map<string, SmokeCloudEffect>();
+  private smokeEffects: SmokeCloudEffect[] = [];
   private equippedTacticalId: TacticalEquipmentId;
   private queuedTacticalId: TacticalEquipmentId;
   private tacticalCharges = 2;
@@ -470,8 +532,13 @@ export class EngineManager {
     this.pingSystem = new PingSystem(this.scene);
     this.tacticalEffects = new TacticalEffectsManager(this.scene, {
       onBarrageImpact: (pos) => this.detonateBarrageShell(pos),
-      onTacticalDetonate: (kind, pos) => this.detonateTacticalGrenade(kind, pos),
-      onSmokeCloudsChanged: (clouds) => this.botManager.setSmokeClouds(clouds),
+      onTacticalDetonate: (kind, pos) => {
+        if (this.sessionMode === 'offline') this.detonateTacticalGrenade(kind, pos);
+      },
+      onSmokeCloudsChanged: clouds => {
+        this.smokeEffects = clouds;
+        this.botManager.setSmokeClouds(clouds);
+      },
     });
     this.syncTeamColorsToScene('blue');
 
@@ -630,6 +697,7 @@ export class EngineManager {
       this.audio,
       (shot) => {
         this.callbacks.onMultiplayerShot?.({
+          sequence: shot.sequence,
           muzzleX: shot.muzzle.x,
           muzzleY: shot.muzzle.y,
           muzzleZ: shot.muzzle.z,
@@ -654,6 +722,7 @@ export class EngineManager {
       normalizeGunId(initialSettings.selectedGunId),
       normalizeKnifeCharmId(initialSettings.knifeCharmId)
     );
+    this.weapons.onReloadIntent = callbacks.onMultiplayerReload;
     this.weapons.setAutoReload(initialSettings.autoReload ?? true);
 
     this.callbacks.onInitProgress?.({
@@ -819,6 +888,9 @@ export class EngineManager {
       killLimit?: number;
       timeLimitSec?: number;
       botsPerTeam?: number;
+      botCount?: number;
+      localTeam?: TeamId;
+      friendlyFire?: boolean;
       isCustomMatch?: boolean;
       playerName?: string;
       startActive?: boolean;
@@ -836,9 +908,7 @@ export class EngineManager {
     this.resetCombatArcadeState(true);
     this.remoteRenderer.clear();
     this.pingSystem.clear();
-    this.pingSystem.setLocalTeam('blue');
     this.weapons.setGameMode(mode);
-    this.weapons.setMultiplayerContext(false, 'blue', false);
     this.botManager.setGameMode(mode);
 
     const def =
@@ -852,11 +922,14 @@ export class EngineManager {
     this.matchManager.configureMatch(
       def.id,
       def.name,
-      customOptions?.killLimit ?? this.settings.killLimit,
+      customOptions?.killLimit ?? quickMatchLimit(mode, this.settings.killLimit),
       customOptions?.botsPerTeam ?? this.settings.botsPerTeam,
       {
         mode,
         timeLimitSec: customOptions?.timeLimitSec,
+        botCount: customOptions?.botCount,
+        localTeam: customOptions?.localTeam,
+        friendlyFire: customOptions?.friendlyFire,
         isCustomMatch: isCustom,
         playerName: customOptions?.playerName ?? this.settings.callsign,
         bombSites: def.bombSites.map((s) => ({
@@ -869,6 +942,10 @@ export class EngineManager {
       }
     );
 
+    const side = this.matchManager.getLocalTeam();
+    this.pingSystem.setLocalTeam(side);
+    this.syncTeamColorsToScene(side);
+    this.weapons.setMultiplayerContext(false, side, this.matchManager.allowsFriendlyFire());
     this.botManager.spawnBotsForMatch(
       def,
       this.matchManager.getBlueBotParticipants(),
@@ -878,8 +955,8 @@ export class EngineManager {
 
     this.weapons.setEquippedGun(this.weapons.getQueuedGunId());
     this.weapons.resetForNewMatch();
-    const initialSpawn = def.blueSpawns[0] ?? new Vector3(0, 1, -20);
-    const initialYaw = mode === 'ffa' ? Math.atan2(-initialSpawn.x, -initialSpawn.z) : 0;
+    const initialSpawn = (side === 'blue' ? def.blueSpawns : def.redSpawns)[0] ?? new Vector3(0, 1, -20);
+    const initialYaw = mode === 'ffa' ? Math.atan2(-initialSpawn.x, -initialSpawn.z) : side === 'blue' ? 0 : Math.PI;
     this.resetPlayerForLife(initialSpawn, initialYaw);
 
     this.player.setOrbitPreview(false);
@@ -922,6 +999,7 @@ export class EngineManager {
         : this.mapManager.getCurrentDefinition();
     this.applyMapColorGrading(def.exposure, def.contrast);
     this.audio.setAmbientEnvironment(snapshot.mapId);
+    this.soundGeometry.load(this.scene, this.player.collider);
     this.rebuildBombVisuals(def, mode === 'bomb');
 
     const local = snapshot.players.find((p) => p.id === snapshot.localPlayerId);
@@ -939,6 +1017,7 @@ export class EngineManager {
     const spawnRotY = local?.rotY ?? (localTeam === 'blue' ? 0 : Math.PI);
 
     this.resetPlayerForLife(new Vector3(spawnX, spawnY, spawnZ), spawnRotY);
+    this.syncEquipment(snapshot);
     this.player.setOrbitPreview(false);
     this.player.setCanControl(true);
     this.weapons.setViewModelVisible(true);
@@ -947,6 +1026,7 @@ export class EngineManager {
     this.showOnboarding = !this.onboardingDismissed;
     this.heartbeatCooldown = 0;
     this.remoteRenderer.syncPlayers(snapshot.players, snapshot.localPlayerId);
+    this.syncRemoteSounds(snapshot);
 
     if (requestLock) {
       this.player.requestPointerLock();
@@ -955,6 +1035,7 @@ export class EngineManager {
   }
 
   public syncMultiplayerState(snapshot: LobbyRoomSnapshot): void {
+    const previousPhase = this.mpSnapshot?.phase;
     this.mpSnapshot = snapshot;
     const mode = normalizeGameMode(snapshot.mode, 'tdm');
 
@@ -1001,6 +1082,7 @@ export class EngineManager {
     if (snapshot.phase === 'playing') {
       this.setCustomChatEnabled(true);
       if (
+        previousPhase !== 'playing' ||
         this.sessionMode !== 'multiplayer' ||
         this.mapManager.getCurrentMapId() !== snapshot.mapId ||
         this.gameMode !== mode
@@ -1012,13 +1094,17 @@ export class EngineManager {
       if (mode === 'bomb' && !this.bombSiteVisualRoot) {
         this.rebuildBombVisuals(this.mapManager.getCurrentDefinition(), true);
       }
-      if ((snapshot.roundNumber ?? 1) !== this.prevMpRoundNumber) {
+      if (mode === 'bomb' && (snapshot.roundNumber ?? 1) !== this.prevMpRoundNumber) {
+        this.tacticalEffects.clear();
+        this.onlineSmoke.clear();
+        this.audio.clearSpatial();
         this.prevMpRoundNumber = snapshot.roundNumber ?? 1;
         this.lastBombPhase = 'unplanted';
         this.bombBeepCooldown = 0;
         this.lastSentBombInteract = false;
       }
 
+      this.syncEquipment(snapshot);
       const local = snapshot.players.find((p) => p.id === snapshot.localPlayerId);
       if (local) {
         const wasAlive = this.playerIsAlive;
@@ -1039,6 +1125,7 @@ export class EngineManager {
       }
 
       this.remoteRenderer.syncPlayers(snapshot.players, snapshot.localPlayerId);
+      this.syncRemoteSounds(snapshot);
       for (const p of snapshot.players) {
         this.mpActorPoseCache.set(p.id, {
           id: p.id,
@@ -1053,6 +1140,10 @@ export class EngineManager {
         });
       }
     } else if (snapshot.phase === 'ended') {
+      this.audio.clearSpatial();
+      this.soundGeometry.clear();
+      this.tacticalEffects.clear();
+      this.onlineSmoke.clear();
       this.closeChatInput(false);
       this.mpPaused = false;
       this.lastSentBombInteract = false;
@@ -1074,8 +1165,75 @@ export class EngineManager {
     this.emitHudState(true);
   }
 
+  public handleAmmoUpdate(state: AmmoUpdate): void {
+    if (this.sessionMode !== 'multiplayer' || !this.playerIsAlive) return;
+    this.weapons.reconcileAmmo(state);
+  }
+
+  public handleGrenade(event: GrenadeEvent): void {
+    if (this.sessionMode !== 'multiplayer' || this.mpSnapshot?.phase !== 'playing') return;
+    const pos = this.tacticalOriginScratch.set(event.x, event.y, event.z);
+    if (event.stage === 'blast') {
+      this.detonateTacticalGrenade('frag_grenade', pos);
+      return;
+    }
+    if (event.owner === this.mpSnapshot.localPlayerId) this.tacticalCharges = event.charges;
+    this.audio.playGrenadeThrow();
+    this.tacticalEffects.spawnProjectile(
+      event.kind, pos, this.tacticalFwdScratch.set(event.dx, event.dy, event.dz)
+    );
+  }
+
+  private syncEquipment(snapshot: LobbyRoomSnapshot): void {
+    const local = snapshot.players.find(p => p.id === snapshot.localPlayerId);
+    if (local?.isAlive && local.tacticalId) {
+      this.equippedTacticalId = onlineEquipment(local.tacticalId);
+      this.tacticalCharges = local.tacticalCharges ?? 0;
+    }
+    const clouds = snapshot.smokeClouds;
+    if (!clouds) return;
+    for (const [id, effect] of this.onlineSmoke) {
+      if (!clouds.some(c => c.id === id)) {
+        effect.life = 0; // The effect manager owns mesh and material disposal.
+        this.onlineSmoke.delete(id);
+      }
+    }
+    for (const cloud of clouds) {
+      const current = this.onlineSmoke.get(cloud.id);
+      if (current && current.life > 0) {
+        current.life = cloud.remainingSec;
+        continue;
+      }
+      if (cloud.remainingSec <= 0) continue;
+      const pos = this.tacticalPosScratch.set(cloud.x, cloud.y, cloud.z);
+      this.tacticalEffects.spawnSmokeCloud(pos, cloud.radius, cloud.remainingSec);
+      const effect = this.smokeEffects.at(-1);
+      if (effect) {
+        effect.maxLife = TACTICAL_EQUIPMENT.smoke_grenade.durationSec;
+        this.onlineSmoke.set(cloud.id, effect);
+      }
+      this.audio.playSmokeDeploy();
+    }
+  }
+
+  private syncRemoteSounds(snapshot: LobbyRoomSnapshot): void {
+    this.audio?.syncRemotePlayers(snapshot.players, snapshot.localPlayerId,
+      this.soundGeometry.grounded, this.soundGeometry.blocked);
+  }
+
+  private syncSoundListener(): void {
+    const camera = this.scene.activeCamera ?? this.player.camera;
+    camera.getDirectionToRef(this.forwardAxis, this.soundForward);
+    camera.getDirectionToRef(this.upAxis, this.soundUp);
+    this.soundGeometry.eye.copyFrom(camera.globalPosition);
+    this.audio.syncListener(this.soundGeometry.eye, this.soundForward, this.soundUp);
+  }
+
   public handleRemoteFire(event: RemoteFireEvent): void {
     this.remoteRenderer.spawnRemoteFire(event);
+    if (this.sessionMode === 'multiplayer' && this.mpSnapshot?.phase === 'playing') {
+      this.audio.playRemoteShot(event.shooterId, event.weaponId, this.soundGeometry.blocked);
+    }
   }
 
   public handleNetworkPing(event: NetworkPingEvent): void {
@@ -1155,6 +1313,11 @@ export class EngineManager {
 
   public handleNetworkRespawn(pos: { x: number; y: number; z: number; rotY: number }): void {
     this.resetPlayerForLife(new Vector3(pos.x, pos.y + 0.95, pos.z), pos.rotY);
+    // Automatic respawns can arrive after death released the mouse, without
+    // a click to regain capture. The room continues while Resume is visible.
+    if (this.mpSnapshot?.phase === 'playing' && !this.player.getIsPointerLocked()) {
+      this.mpPaused = true;
+    }
     this.applyQueuedCharacterAndGunOnRespawn();
     this.weapons.setViewModelVisible(true);
     this.lastMoveSendTime = 0;
@@ -1198,7 +1361,11 @@ export class EngineManager {
     const snap = this.matchManager.getSnapshot();
     this.startMatch(currentId, true, {
       mode: snap.mode,
-      killLimit: isCustom ? snap.killLimit : undefined,
+      killLimit: snap.killLimit,
+      timeLimitSec: snap.timeLimitSec,
+      botCount: snap.participants.length - 1,
+      localTeam: this.matchManager.getLocalTeam(),
+      friendlyFire: this.matchManager.allowsFriendlyFire(),
       isCustomMatch: isCustom,
       playerName: this.settings.callsign,
     });
@@ -1281,7 +1448,7 @@ export class EngineManager {
         ? (this.mpSnapshot?.players.find(
             (p) => p.id === this.mpSnapshot?.localPlayerId
           )?.team ?? 'blue')
-        : 'blue');
+        : this.matchManager.getLocalTeam());
     const resolved = resolveSideColors(this.settings.teamColors, localTeam, mode);
     this.botManager?.setTeamColors(resolved.blueHex, resolved.redHex);
     this.remoteRenderer.setTeamColors(resolved.blueHex, resolved.redHex);
@@ -1437,7 +1604,7 @@ export class EngineManager {
       },
     ];
 
-    if (!fromStreak) {
+    if (!fromStreak && (this.sessionMode === 'offline' || ONLINE_COMBAT.killstreaks)) {
       this.currentStreak += 1;
       const kb = this.settings.keybindings ?? DEFAULT_KEYBINDINGS;
       if (this.currentStreak === KILLSTREAK_THRESHOLDS.uav && !this.unlockedStreaks.uav) {
@@ -1483,12 +1650,8 @@ export class EngineManager {
   }
 
   private activateKillstreak(slot: 4 | 5 | 6): void {
-    if (!this.playerIsAlive) return;
-    const playing =
-      this.sessionMode === 'offline'
-        ? this.matchManager.getPhase() === 'playing'
-        : this.mpSnapshot?.phase === 'playing' && !this.mpPaused;
-    if (!playing) return;
+    if (this.sessionMode === 'multiplayer' && !ONLINE_COMBAT.killstreaks) return;
+    if (!this.playerIsAlive || this.getCurrentMatchPhase() !== 'playing') return;
 
     if (slot === 4 && this.unlockedStreaks.uav) {
       this.unlockedStreaks.uav = false;
@@ -1529,7 +1692,7 @@ export class EngineManager {
     const pPos = this.player.collider.position;
     this.player.camera.getDirectionToRef(this.forwardAxis, this.tacticalFwdScratch);
     const livingEnemies =
-      this.sessionMode === 'offline' ? this.botManager.getLivingEnemyPositions('blue') : [];
+      this.sessionMode === 'offline' ? this.botManager.getLivingEnemyPositions(this.matchManager.getLocalTeam()) : [];
     this.tacticalEffects.launchBarrage(pPos, this.tacticalFwdScratch, livingEnemies);
   }
 
@@ -1605,6 +1768,14 @@ export class EngineManager {
     if (!playing) return;
     if (this.tacticalCharges <= 0 || this.tacticalThrowCooldown > 0) return;
 
+    if (this.sessionMode === 'multiplayer') {
+      const kind = onlineEquipment(this.equippedTacticalId);
+      this.player.camera.getDirectionToRef(this.forwardAxis, this.tacticalFwdScratch);
+      const { x: dx, y: dy, z: dz } = this.tacticalFwdScratch.normalize();
+      this.callbacks.onMultiplayerThrow?.({ kind, dx, dy, dz });
+      this.tacticalThrowCooldown = TACTICAL_EQUIPMENT[kind].cooldownSec;
+      return;
+    }
     const cfg = TACTICAL_EQUIPMENT[this.equippedTacticalId];
     this.tacticalCharges -= 1;
     this.tacticalThrowCooldown = cfg.cooldownSec;
@@ -1721,6 +1892,8 @@ export class EngineManager {
   }
 
   private resetCombatArcadeState(clearSession: boolean): void {
+    this.audio.clearSpatial();
+    this.soundGeometry.clear();
     this.currentStreak = 0;
     this.unlockedStreaks = { uav: false, airstrike: false, overdrive: false };
     this.uavRemainingSec = 0;
@@ -1739,6 +1912,7 @@ export class EngineManager {
     this.weapons.setReloadSpeedMultiplier(1.0);
     this.matchManager.clearKillFeed();
     this.tacticalEffects.clear();
+    this.onlineSmoke.clear();
     this.tacticalThrowCooldown = 0;
     this.flashBlindIntensity = 0;
     this.stopHighlightReplay(false);
@@ -2069,6 +2243,7 @@ export class EngineManager {
     const activeCfg = this.weapons.getActiveConfig();
     this.player.update(dt, activeCfg.adsFovRatio);
     this.weapons.update(dt);
+    if (phase === 'playing') this.syncSoundListener();
     this.remoteRenderer.update(dt);
     this.pingSystem.update(dt, this.player.camera, this.resolveRemotePingTarget);
     this.updateArcadeEffects(dt);
@@ -2142,14 +2317,20 @@ export class EngineManager {
 
     if (this.matchManager.consumePendingRoundReset()) {
       const def = this.mapManager.getCurrentDefinition();
+      const side = this.matchManager.getLocalTeam();
+      const spawn = (side === 'blue' ? def.blueSpawns : def.redSpawns)[0];
+      this.resetPlayerForLife(spawn, side === 'blue' ? 0 : Math.PI);
       this.botManager.resetBotsForNewRound();
-      const spawn = def.blueSpawns[0] ?? new Vector3(0, 1, -20);
-      this.resetPlayerForLife(spawn, 0);
       this.applyQueuedCharacterAndGunOnRespawn();
       this.weapons.resetForNewMatch();
       this.weapons.setViewModelVisible(true);
       this.lastBombPhase = 'unplanted';
       this.bombBeepCooldown = 0;
+      if (!this.player.getIsPointerLocked()) {
+        this.matchManager.setPhase('paused');
+        this.emitHudState(true);
+        return;
+      }
       this.emitHudState(true);
     }
 
@@ -2158,7 +2339,7 @@ export class EngineManager {
       this.matchManager.updateBombInteraction(
         {
           id: 'player',
-          team: 'blue',
+          team: this.matchManager.getLocalTeam(),
           x: pos.x,
           y: Math.max(0, pos.y - 0.9),
           z: pos.z,
@@ -2193,7 +2374,7 @@ export class EngineManager {
       this.closeChatInput(false);
       const snap = this.matchManager.getSnapshot();
       const playerWon =
-        snap.mode === 'ffa' ? snap.winnerParticipantId === 'player' : snap.winner === 'blue';
+        snap.mode === 'ffa' ? snap.winnerParticipantId === 'player' : snap.winner === this.matchManager.getLocalTeam();
       this.awardMatchCompletionXp(playerWon);
       this.player.setCanControl(false);
       this.player.exitPointerLock();
@@ -2246,7 +2427,7 @@ export class EngineManager {
       this.matchManager.setPhase('playing');
     }
 
-    const spawn = this.botManager.pickBestSpawn('blue', 'player');
+    const spawn = this.botManager.pickBestSpawn(this.matchManager.getLocalTeam(), 'player');
     const toCenterYaw = Math.atan2(-spawn.x, -spawn.z);
     this.resetPlayerForLife(spawn, toCenterYaw);
     this.applyQueuedCharacterAndGunOnRespawn();
@@ -2293,7 +2474,7 @@ export class EngineManager {
       this.lastKillerWeapon = weaponName;
       this.killerBanner = {
         name: attackerName,
-        team: 'red',
+        team: this.botManager.getActorSnapshot(attackerId)?.team ?? (this.matchManager.getLocalTeam() === 'blue' ? 'red' : 'blue'),
         weaponName,
         distanceMeters,
         headshot,
@@ -2313,7 +2494,7 @@ export class EngineManager {
       if (this.matchManager.getPhase() === 'ended') {
         const snap = this.matchManager.getSnapshot();
         const playerWon =
-          snap.mode === 'ffa' ? snap.winnerParticipantId === 'player' : snap.winner === 'blue';
+          snap.mode === 'ffa' ? snap.winnerParticipantId === 'player' : snap.winner === this.matchManager.getLocalTeam();
         this.awardMatchCompletionXp(playerWon);
         this.player.setCanControl(false);
         this.player.exitPointerLock();
@@ -2399,7 +2580,9 @@ export class EngineManager {
       equippedTacticalId: this.equippedTacticalId,
       queuedTacticalId: this.queuedTacticalId,
     });
-    this.equippedTacticalId = resolvedTac.equippedTacticalId;
+    this.equippedTacticalId = this.sessionMode === 'multiplayer'
+      ? onlineEquipment(resolvedTac.equippedTacticalId)
+      : resolvedTac.equippedTacticalId;
     this.queuedTacticalId = resolvedTac.queuedTacticalId;
     this.tacticalCharges = TACTICAL_EQUIPMENT[this.equippedTacticalId].chargesPerSpawn;
     this.tacticalThrowCooldown = 0;
@@ -2678,7 +2861,7 @@ export class EngineManager {
     this.bombProjViewport.y = 0;
     this.bombProjViewport.width = 1;
     this.bombProjViewport.height = 1;
-    const globalViewport = this.bombProjViewport.toGlobalToRef(
+    this.bombProjViewport.toGlobalToRef(
       viewportWidth,
       viewportHeight,
       this.bombGlobalViewport
@@ -2687,7 +2870,7 @@ export class EngineManager {
     const camPos = this.player.camera.globalPosition;
     this.player.camera.getDirectionToRef(this.forwardAxis, this.bombForwardScratch);
 
-    return sites.map((site) => {
+    const markers = sites.map((site) => {
       const isPlantedHere = Boolean(
         bombState && bombState.phase === 'planted' && bombState.siteId === site.id
       );
@@ -2705,7 +2888,7 @@ export class EngineManager {
         this.bombWorldScratch,
         this.bombProjIdentity,
         transformMatrix,
-        globalViewport,
+        this.bombGlobalViewport,
         this.bombProjectedScratch
       );
 
@@ -2739,6 +2922,20 @@ export class EngineManager {
         isPlantedHere,
       };
     });
+
+    // Two sites can share an edge when the camera faces away from them.
+    // Use CSS dimensions so render scaling won't change label spacing.
+    const [a, b] = markers;
+    if (a && b) {
+      const width = this.canvas.clientWidth || viewportWidth;
+      const height = this.canvas.clientHeight || viewportHeight;
+      const gap = 100 * 30 / height;
+      if (Math.abs(a.screenXPct - b.screenXPct) * width < 100 * 120 &&
+          Math.abs(a.screenYPct - b.screenYPct) < gap) {
+        b.screenYPct = a.screenYPct + (a.screenYPct < 50 ? gap : -gap);
+      }
+    }
+    return markers;
   }
 
   private computeBombInteractPrompt(
@@ -2815,7 +3012,7 @@ export class EngineManager {
     const localTeam: TeamId =
       this.sessionMode === 'multiplayer'
         ? (this.mpSnapshot?.players.find((p) => p.id === this.mpSnapshot?.localPlayerId)?.team ?? 'blue')
-        : 'blue';
+        : this.matchManager.getLocalTeam();
 
     const pPos = this.player.collider.position;
     const yaw = this.player.getYawRad();
@@ -2888,7 +3085,7 @@ export class EngineManager {
     const localTeam: TeamId =
       this.sessionMode === 'multiplayer'
         ? (this.mpSnapshot?.players.find((p) => p.id === this.mpSnapshot?.localPlayerId)?.team ?? 'blue')
-        : 'blue';
+        : this.matchManager.getLocalTeam();
 
     const pPos = this.player.collider.position;
     const uavActive = this.uavRemainingSec > 0;
@@ -2960,7 +3157,7 @@ export class EngineManager {
       this.sessionMode === 'multiplayer'
         ? this.mpSnapshot?.players.find((p) => p.id === this.mpSnapshot?.localPlayerId)
         : null;
-    const localTeam: TeamId = localPlayer?.team ?? 'blue';
+    const localTeam: TeamId = localPlayer?.team ?? this.matchManager.getLocalTeam();
     const senderId = localPlayer?.id ?? 'player';
     const senderName = localPlayer?.name ?? (this.settings.callsign || 'Operator');
 
@@ -3107,7 +3304,7 @@ export class EngineManager {
     const localTeam: TeamId =
       this.sessionMode === 'multiplayer' && this.mpSnapshot
         ? (this.mpSnapshot.players.find((p) => p.id === localId)?.team ?? 'blue')
-        : 'blue';
+        : this.matchManager.getLocalTeam();
 
     const rank = getRankSummary(this.xpTotal);
     const kb = this.settings.keybindings ?? DEFAULT_KEYBINDINGS;
@@ -3182,7 +3379,9 @@ export class EngineManager {
     };
 
     this.callbacks.onHudUpdate({
+      isMultiplayer: this.sessionMode === 'multiplayer',
       isPointerLocked: this.player.getIsPointerLocked(),
+      pointerLockFailed: this.player.pointerLockFailed,
       health: this.playerHealth,
       maxHealth: this.playerMaxHealth,
       isAlive: this.playerIsAlive,
@@ -3220,7 +3419,7 @@ export class EngineManager {
       headshots: stats.headshots,
       eliminations: stats.eliminations,
       currentStreak: this.currentStreak,
-      killstreaks,
+      killstreaks: this.sessionMode === 'multiplayer' && !ONLINE_COMBAT.killstreaks ? [] : killstreaks,
       uavActive: this.uavRemainingSec > 0,
       uavPulseProgress: (this.uavPulseTimer % UAV_PULSE_INTERVAL_SEC) / UAV_PULSE_INTERVAL_SEC,
       overdriveActive: this.overdriveRemainingSec > 0,
@@ -3277,7 +3476,7 @@ export class EngineManager {
     const resolvedWeaponId = resolveWeaponIdFromName(info.weaponName);
 
     let killerName = this.settings.callsign || 'Operator';
-    let killerTeam: TeamId = 'blue';
+    let killerTeam: TeamId = this.matchManager.getLocalTeam();
     let killerCharId = this.selectedCharacterId;
     let killerPos = {
       x: this.player.collider.position.x,
@@ -3342,7 +3541,7 @@ export class EngineManager {
       killerCharacterId: killerSnap?.characterId ?? 'assault',
       victimId: 'player',
       victimName: this.settings.callsign || 'Operator',
-      victimTeam: 'blue',
+      victimTeam: this.matchManager.getLocalTeam(),
       victimCharacterId: this.selectedCharacterId,
       weaponId: killerWeaponId,
       weaponName,
@@ -3478,7 +3677,7 @@ export class EngineManager {
     const localTeam: TeamId =
       this.sessionMode === 'multiplayer' && this.mpSnapshot
         ? (this.mpSnapshot.players.find((p) => p.id === localId)?.team ?? 'blue')
-        : 'blue';
+        : this.matchManager.getLocalTeam();
     const sideColors = resolveSideColors(this.settings.teamColors, localTeam, this.gameMode);
 
     const killerPalette = createOperatorPalette(this.scene, clip.killerTeam, 'hlKillerPal');
@@ -3794,6 +3993,7 @@ export class EngineManager {
     this.canvas.removeEventListener('webglcontextrestored', this.onWebGLContextRestored);
 
     this.resetCombatArcadeState(true);
+    this.onlineSmoke.clear();
     this.tacticalEffects.dispose();
     this.clearBombVisuals();
     if (this.showcaseRig) {

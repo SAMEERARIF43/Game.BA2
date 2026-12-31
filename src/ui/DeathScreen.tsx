@@ -4,7 +4,6 @@ import { resolveWeaponIdFromName } from '../game/ammoDisplay';
 import {
   GUN_IDS,
   GunId,
-  HudState,
   KNIFE_CHARMS,
   KNIFE_CHARM_IDS,
   KnifeCharmId,
@@ -14,12 +13,13 @@ import {
   TeamColorsConfig,
   WEAPONS,
 } from '../game/types';
+import { ONLINE_COMBAT, onlineEquipment, type CombatHud } from '../multiplayer/types';
 import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
 import { resolveSideColors } from '../settings/teamColorsConfig';
 import { TacticalEquipmentPreview, WeaponPreview } from './WeaponPreview';
 
 export interface DeathScreenProps {
-  hud: HudState;
+  hud: CombatHud;
   chatOpen?: boolean;
   teamColors?: Partial<TeamColorsConfig>;
   onSelectGun: (id: GunId) => void;
@@ -51,7 +51,9 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
   const queuedGun = WEAPONS[hud.queuedGunId];
   const selectedCharm = KNIFE_CHARMS[hud.knifeCharmId];
   const [hoveredTacticalId, setHoveredTacticalId] = useState<TacticalEquipmentId | null>(null);
-  const queuedTacticalId = normalizeTacticalEquipmentId(
+  const resolveTactical = hud.isMultiplayer ? onlineEquipment : normalizeTacticalEquipmentId;
+  const options = hud.isMultiplayer ? ONLINE_COMBAT.equipment : TACTICAL_EQUIPMENT_IDS;
+  const queuedTacticalId = resolveTactical(
     hud.queuedTacticalEquipmentId ?? hud.tacticalEquipmentId
   );
   const queuedTactical = TACTICAL_EQUIPMENT[queuedTacticalId];
@@ -389,7 +391,7 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
 
               {onSelectTacticalEquipment && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {TACTICAL_EQUIPMENT_IDS.map((tacId) => {
+                  {options.map((tacId) => {
                     const tac = TACTICAL_EQUIPMENT[tacId];
                     const active = queuedTacticalId === tacId;
                     return (

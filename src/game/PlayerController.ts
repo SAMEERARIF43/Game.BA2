@@ -148,6 +148,8 @@ export class PlayerController {
   private weaponSpeedMultiplier = 1.0;
   private deathLookTarget: Vector3 | null = null;
   private isPointerLocked = false;
+  private pendingLock: symbol | null = null;
+  public pointerLockFailed = false;
   private isFireHeld = false;
   private canControl = false;
   private isDead = false;
@@ -191,12 +193,27 @@ export class PlayerController {
 
   public requestPointerLock(): void {
     this.audio.unlock();
-    if (document.pointerLockElement !== this.canvas) {
-      this.canvas.requestPointerLock();
+    if (document.pointerLockElement === this.canvas) {
+      // The launch click may have acquired capture before engine initialization.
+      if (!this.isPointerLocked) this.onPointerLockChange();
+      return;
+    }
+    if (this.pendingLock) return;
+    const request = Symbol();
+    this.pendingLock = request;
+    try {
+      // Older browsers return void and signal failure through pointerlockerror.
+      this.canvas.requestPointerLock()?.catch(() => {
+        if (this.pendingLock === request) this.onPointerLockError();
+      });
+    } catch {
+      this.onPointerLockError();
     }
   }
 
   public exitPointerLock(): void {
+    this.pendingLock = null;
+    this.pointerLockFailed = false;
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock();
     }
@@ -1525,7 +1542,18 @@ export class PlayerController {
     this.callbacks.onCycleSlot?.(delta);
   };
 
+  private onPointerLockError = (): void => {
+    if (!this.pendingLock || document.pointerLockElement === this.canvas) return;
+    this.pendingLock = null;
+    this.pointerLockFailed = true;
+    this.isPointerLocked = false;
+    this.clearHeldInputs();
+    this.callbacks.onPointerLockChange(false);
+  };
+
   private onPointerLockChange = (): void => {
+    this.pendingLock = null;
+    this.pointerLockFailed = false;
     const locked = document.pointerLockElement === this.canvas;
     this.isPointerLocked = locked;
     if (!locked) {
@@ -1590,6 +1618,7 @@ export class PlayerController {
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('wheel', this.onWheel, { passive: false });
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
   }
 
   public dispose(): void {
@@ -1602,7 +1631,9 @@ export class PlayerController {
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.pendingLock = null;
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock();
     }

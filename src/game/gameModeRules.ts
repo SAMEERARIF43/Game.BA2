@@ -18,6 +18,11 @@ export const BOMB_DETONATE_DURATION_SEC = 40;
 export const BOMB_ROUND_END_DELAY_SEC = 3.0;
 export const BOMB_SITE_RADIUS = 4.5;
 
+export function advanceBombProgress(previous: number, dt: number, duration: number): number {
+  const next = previous + dt / duration;
+  return next >= 1 - 1e-9 ? 1 : next;
+}
+
 export interface GameModeMeta {
   id: GameMode;
   label: string;
@@ -81,6 +86,10 @@ export function getModeDefaultLimits(mode: GameMode): {
     timeLimitSec: DEFAULT_MATCH_TIME_LIMIT_SEC,
     respawnDelaySec: TDM_RESPAWN_DELAY_SEC,
   };
+}
+
+export function quickMatchLimit(mode: GameMode, tdmLimit: number): number {
+  return mode === 'tdm' ? tdmLimit : getModeDefaultLimits(mode).killLimit;
 }
 
 export function isHostile(

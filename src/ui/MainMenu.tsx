@@ -19,6 +19,7 @@ import {
   GAME_MODE_META,
   GameMode,
   normalizeGameMode,
+  quickMatchLimit,
 } from '../game/gameModeRules';
 import {
   CHARACTERS,
@@ -35,6 +36,7 @@ import {
   TacticalEquipmentId,
   WEAPONS,
 } from '../game/types';
+import { ONLINE_COMBAT, onlineEquipment } from '../multiplayer/types';
 import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
 import {
   MAP_CATALOG_LIST as MAP_LIST,
@@ -164,6 +166,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     tacticalEquipmentId ?? settings.tacticalEquipmentId
   );
   const selectedTactical = TACTICAL_EQUIPMENT[activeTacticalId];
+  const onlineTactical = TACTICAL_EQUIPMENT[onlineEquipment(activeTacticalId)];
+  const onlineGear = ONLINE_COMBAT.equipment.map(id => TACTICAL_EQUIPMENT[id].shortName).join(' and ');
   const inspectedTactical = TACTICAL_EQUIPMENT[hoveredTacticalId ?? activeTacticalId];
   const kb = settings.keybindings ?? DEFAULT_KEYBINDINGS;
   const handleSelectTactical = (id: TacticalEquipmentId) => {
@@ -178,6 +182,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
   const selectedMode: GameMode = normalizeGameMode(settings.selectedGameMode, 'tdm');
   const selectedModeMeta = GAME_MODE_META[selectedMode];
+  const limit = quickMatchLimit(selectedMode, settings.killLimit);
   const rank = getRankSummary(xp);
   const [careerNotice, setCareerNotice] = useState<string | undefined>(undefined);
 
@@ -386,9 +391,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <span>Rules</span>
                     <span className="text-slate-200">
                       {selectedMode === 'ffa'
-                        ? `${Math.min(12, Math.max(2, settings.botsPerTeam * 2))} Combatants · 20 Kills`
+                        ? `${Math.min(12, Math.max(2, settings.botsPerTeam * 2))} Combatants · ${limit} Kills`
                         : selectedMode === 'bomb'
-                          ? `${settings.botsPerTeam}v${settings.botsPerTeam} · First to 5 Rnds`
+                          ? `${settings.botsPerTeam}v${settings.botsPerTeam} · First to ${limit} Rnds`
                           : `${settings.botsPerTeam}v${settings.botsPerTeam} · ${settings.killLimit} Kills`}
                     </span>
                   </div>
@@ -397,7 +402,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   <div className="mt-3 border-t border-white/10 pt-2.5">
                     <div className="flex items-center justify-between font-mono-tabular text-[10px]">
                       <span className="font-semibold tracking-widest text-slate-400">GAME MODE</span>
-                      <span className="text-amber-300">{selectedModeMeta.targetLabel}</span>
+                      <span className="text-amber-300">{selectedMode === 'tdm' ? `First to ${limit} Kills` : selectedModeMeta.targetLabel}</span>
                     </div>
                     <div className="mt-1.5 grid grid-cols-3 gap-1">
                       {GAME_MODE_IDS.map((modeId) => {
@@ -426,7 +431,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       })}
                     </div>
                     <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-                      {selectedModeMeta.tagline}
+                      {selectedMode === 'tdm' ? `First team to ${limit} eliminations wins.` : selectedModeMeta.tagline}
                     </p>
                   </div>
                 </section>
@@ -452,7 +457,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="mt-1 h-1 w-1 shrink-0 bg-emerald-400" />
-                      <span>Live 3D operator showcase & full bot/multiplayer parity.</span>
+                      <span>Online gear · {onlineGear}{!ONLINE_COMBAT.killstreaks && ' · No killstreaks'}</span>
                     </li>
                   </ul>
                 </section>
@@ -669,6 +674,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               <button
                 type="button"
                 onClick={onOpenCustomMatch}
+                title={`Online loadout · ${onlineTactical.shortName}`}
                 className="order-2 flex cursor-pointer items-center justify-center gap-2 border border-blue-400/45 bg-[#0b1322]/94 px-3 py-2.5 font-display text-xs font-bold tracking-wider text-blue-100 transition-colors hover:border-blue-400 hover:bg-blue-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 whitespace-nowrap sm:order-1 sm:min-w-[180px] sm:px-5 sm:py-3"
               >
                 <Users className="h-4 w-4 text-blue-300" />

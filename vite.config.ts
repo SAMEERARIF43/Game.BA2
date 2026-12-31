@@ -1,12 +1,34 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import {defineConfig, loadEnv} from 'vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'precompress-assets',
+        apply: 'build',
+        writeBundle({ dir }, bundle) {
+          if (!dir) return;
+          for (const file of Object.keys(bundle)) {
+            if (!/\.(js|css|html|svg|json|wasm)$/i.test(file)) continue;
+            const target = path.resolve(dir, file);
+            const bytes = readFileSync(target);
+            if (bytes.length < 1024) continue;
+            writeFileSync(target + '.br', brotliCompressSync(bytes, {
+              params: { [constants.BROTLI_PARAM_QUALITY]: 5 },
+            }));
+            writeFileSync(target + '.gz', gzipSync(bytes, { level: 9 }));
+          }
+        },
+      },
+    ],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

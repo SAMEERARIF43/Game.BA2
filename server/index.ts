@@ -4,6 +4,7 @@ import { matchMaker, Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import cors from 'cors';
 import express from 'express';
+import { serveBuiltAssets } from './staticAssets.ts';
 import { getAllPublicRooms, getPublicRoomSummary, MatchRoom } from './rooms/MatchRoom.ts';
 import { createStatsRouter } from './routes/statsRoutes.ts';
 
@@ -158,14 +159,7 @@ export async function startServer(): Promise<void> {
         });
       } else {
         const distDir = path.resolve(import.meta.dirname, '..', 'dist');
-        app.use(express.static(distDir));
-        app.use((req, res, next) => {
-          if (req.path.startsWith('/matchmake') || req.path.startsWith('/api')) {
-            next();
-            return;
-          }
-          res.sendFile(path.join(distDir, 'index.html'));
-        });
+        app.use(serveBuiltAssets(distDir));
       }
     },
   });

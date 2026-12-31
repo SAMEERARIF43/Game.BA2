@@ -1,6 +1,54 @@
+import type { HudState } from '../game/types';
 import { BombStateSnapshot, CharacterId, GameMode, GunId, Stance, WeaponId } from '../game/types';
 import { MapId, TeamId } from '../maps/types';
 export type { ChatChannel, ChatMessage, ChatPayload } from './chat';
+
+// Shared by the room and all online equipment selectors. Solo keeps its full loadout.
+export const ONLINE_COMBAT = {
+  equipment: ['smoke_grenade', 'frag_grenade'],
+  killstreaks: false,
+} as const;
+
+export type CombatHud = HudState & { isMultiplayer?: boolean };
+export type OnlineEquipment = typeof ONLINE_COMBAT.equipment[number];
+export function isOnlineEquipment(value: unknown): value is OnlineEquipment {
+  return ONLINE_COMBAT.equipment.some(id => id === value);
+}
+
+export function onlineEquipment(value: unknown): OnlineEquipment {
+  return isOnlineEquipment(value) ? value : ONLINE_COMBAT.equipment[0];
+}
+
+export interface ReloadIntent {
+  weaponId: GunId;
+  sequence: number;
+  action: 'player_reload' | 'cancel_reload';
+}
+
+export interface AmmoUpdate {
+  weaponId: GunId;
+  ammoInMag: number;
+  reserveAmmo: number;
+  reloadRemainingMs: number;
+  sequence: number;
+}
+
+export interface SmokeSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  remainingSec: number;
+}
+
+export type ThrowIntent = { kind: OnlineEquipment; dx: number; dy: number; dz: number };
+export type GrenadeEvent = {
+  x: number; y: number; z: number;
+} & (
+  | ({ stage: 'throw'; owner: string; charges: number } & ThrowIntent)
+  | { stage: 'blast' }
+);
 
 export interface CreatePrivateMatchOptions {
   playerName: string;
@@ -16,6 +64,7 @@ export interface CreatePrivateMatchOptions {
   password?: string;
   characterId?: CharacterId;
   weaponId?: GunId;
+  tacticalId?: OnlineEquipment;
 }
 
 export interface RoomLookupSummary {
@@ -48,6 +97,8 @@ export interface LobbyPlayerInfo {
   health: number;
   kills: number;
   deaths: number;
+  tacticalId?: OnlineEquipment;
+  tacticalCharges?: number;
 }
 
 export interface LobbyRoomSnapshot {
@@ -72,6 +123,7 @@ export interface LobbyRoomSnapshot {
   winnerId?: string;
   winnerName?: string;
   bombState?: BombStateSnapshot | null;
+  smokeClouds?: SmokeSnapshot[];
   players: LobbyPlayerInfo[];
   localPlayerId: string;
   isLocalSolo?: boolean;

@@ -10,6 +10,13 @@ import {
   validateChatPayload,
 } from './chat';
 import {
+  onlineEquipment,
+  type AmmoUpdate,
+  type GrenadeEvent,
+  type ReloadIntent,
+  type ThrowIntent,
+  type OnlineEquipment,
+  type SmokeSnapshot,
   CreatePrivateMatchOptions,
   LobbyPlayerInfo,
   LobbyRoomSnapshot,
@@ -42,6 +49,8 @@ export function buildPrivateRoomJoinOptions(
 export interface NetworkManagerCallbacks {
   onStateUpdate: (snapshot: LobbyRoomSnapshot, epoch?: number) => void;
   onRemoteFire: (event: RemoteFireEvent) => void;
+  onAmmoUpdate?: (state: AmmoUpdate) => void;
+  onGrenade?: (event: GrenadeEvent) => void;
   onHitConfirm: (event: NetworkHitConfirmEvent) => void;
   onPlayerDamaged: (event: NetworkDamagedEvent) => void;
   onPlayerRespawn: (pos: { x: number; y: number; z: number; rotY: number }) => void;
@@ -199,7 +208,8 @@ export class NetworkManager {
     characterId?: CharacterId,
     weaponId?: GunId,
     expectedEpoch?: number,
-    playerToken?: string
+    playerToken?: string,
+    tacticalId?: OnlineEquipment
   ): Promise<LobbyRoomSnapshot> {
     const attemptId = ++this.connectAttemptId;
     if (this.room) {
@@ -221,13 +231,10 @@ export class NetworkManager {
     try {
       const room = await this.client.joinById(
         normalized,
-        buildPrivateRoomJoinOptions(
-          playerName,
-          password,
-          characterId,
-          weaponId,
-          playerToken
-        )
+        {
+          ...buildPrivateRoomJoinOptions(playerName, password, characterId, weaponId, playerToken),
+          tacticalId: onlineEquipment(tacticalId),
+        }
       );
       if (attemptId !== this.connectAttemptId) {
         try {
@@ -327,7 +334,20 @@ export class NetworkManager {
     this.room?.send('player_move', { x, y, z, rotY, pitch, weaponId, characterId, stance });
   }
 
+  public selectEquipment(tacticalId: OnlineEquipment): void {
+    this.room?.send('select_loadout', { tacticalId });
+  }
+
+  public sendReload({ action, weaponId, sequence }: ReloadIntent): void {
+    this.room?.send(action, { weaponId, sequence });
+  }
+
+  public sendGrenade(intent: ThrowIntent): void {
+    this.room?.send('throw_grenade', intent);
+  }
+
   public sendFire(payload: {
+    sequence?: number;
     muzzleX: number;
     muzzleY: number;
     muzzleZ: number;
@@ -399,6 +419,14 @@ export class NetworkManager {
     room.onStateChange(() => {
       if (this.room !== room) return;
       this.callbacks.onStateUpdate(this.extractSnapshot(room), boundEpoch);
+    });
+
+    room.onMessage('ammo_state', (msg: AmmoUpdate) => {
+      if (this.room === room) this.callbacks.onAmmoUpdate?.(msg);
+    });
+
+    room.onMessage('grenade_fx', (msg: GrenadeEvent) => {
+      if (this.room === room) this.callbacks.onGrenade?.(msg);
     });
 
     room.onMessage('remote_fire', (msg: RemoteFireEvent) => {
@@ -501,8 +529,15 @@ export class NetworkManager {
       roundWinner?: string;
       roundEndReason?: string;
       roundTransitionTimer?: number;
+      smokeClouds?: Map<string, Omit<SmokeSnapshot, 'id'>>;
       players?: Map<string, LobbyPlayerInfo> & { forEach?: (cb: (v: LobbyPlayerInfo) => void) => void };
     };
+
+    const smokeClouds: SmokeSnapshot[] = [];
+    raw?.smokeClouds?.forEach((cloud, id) => {
+      const { x, y, z, radius, remainingSec } = cloud;
+      smokeClouds.push({ id, x, y, z, radius, remainingSec });
+    });
 
     const players: LobbyPlayerInfo[] = [];
     raw?.players?.forEach?.((p) => {
@@ -529,6 +564,8 @@ export class NetworkManager {
         health: Number(p.health) ?? 100,
         kills: Number(p.kills) || 0,
         deaths: Number(p.deaths) || 0,
+        tacticalId: onlineEquipment(p.tacticalId),
+        tacticalCharges: Number(p.tacticalCharges) || 0,
       });
     });
 
@@ -594,6 +631,7 @@ export class NetworkManager {
       winnerId: raw?.winnerId ? String(raw.winnerId) : undefined,
       winnerName: raw?.winnerName ? String(raw.winnerName) : undefined,
       bombState,
+      smokeClouds,
       players,
       localPlayerId: room.sessionId,
     };

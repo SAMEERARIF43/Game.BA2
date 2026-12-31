@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { EngineManager, InitProgressState } from '../game/EngineManager';
 import { CHARACTER_REGISTRY } from '../shared/loadoutRegistry';
+import { soloBots } from '../match/soloRoster';
 import { EngineCommandBuffer } from './engineCommandBuffer';
 import {
   BOMB_ROUND_DURATION_SEC,
@@ -33,6 +34,7 @@ import {
 import { ChatChannel, ChatMessage } from '../multiplayer/chat';
 import { NetworkManager } from '../multiplayer/NetworkManager';
 import {
+  onlineEquipment,
   CreatePrivateMatchOptions,
   LobbyPlayerInfo,
   LobbyRoomSnapshot,
@@ -55,6 +57,7 @@ import {
 import { loadPlayerIdentity } from '../storage/playerIdentityStorage';
 
 function buildSoloLobbyPlayers(
+  mode: GameMode,
   localTeam: TeamId,
   botCount: number,
   playerName: string,
@@ -86,30 +89,10 @@ function buildSoloLobbyPlayers(
     },
   ];
 
-  const blueNames = ['Vanguard-1', 'Ghost-2', 'Echo-3', 'Specter-4', 'Nomad-5'];
-  const redNames = ['Viper-1', 'Talon-2', 'Reaper-3', 'Jackal-4', 'Raven-5'];
-  let blueTotal = localTeam === 'blue' ? 1 : 0;
-  let redTotal = localTeam === 'red' ? 1 : 0;
-  let blueBots = 0;
-  let redBots = 0;
-
-  for (let i = 0; i < botCount; i++) {
-    const team: TeamId = blueTotal <= redTotal ? 'blue' : 'red';
-    if (team === 'blue') {
-      blueTotal++;
-      blueBots++;
-    } else {
-      redTotal++;
-      redBots++;
-    }
-    const callsign =
-      team === 'blue'
-        ? blueNames[blueBots - 1] ?? `Blue-${blueBots}`
-        : redNames[redBots - 1] ?? `Red-${redBots}`;
+  for (const bot of soloBots(mode, localTeam, botCount)) {
+    const { team } = bot;
     players.push({
-      id: `solo_bot_${i + 1}`,
-      name: callsign,
-      team,
+      ...bot,
       isBot: true,
       isHost: false,
       ready: true,
@@ -306,6 +289,12 @@ export function useMatchMachine() {
         }
         engineBuffer.dispatch((engine) => engine.syncMultiplayerState(snapshot), 'syncMultiplayerState');
       },
+      onAmmoUpdate: (state) => {
+        engineBuffer.dispatch(engine => engine.handleAmmoUpdate(state));
+      },
+      onGrenade: (event) => {
+        engineBuffer.dispatch(engine => engine.handleGrenade(event));
+      },
       onRemoteFire: (event) => {
         engineBuffer.dispatch((engine) => engine.handleRemoteFire(event));
       },
@@ -430,6 +419,8 @@ export function useMatchMachine() {
               setInitProgress(nextProgress);
             }
           },
+          onMultiplayerReload: intent => networkRef.current?.sendReload(intent),
+          onMultiplayerThrow: intent => networkRef.current?.sendGrenade(intent),
           onMultiplayerShot: (payload) => {
             networkRef.current?.sendFire(payload);
           },
@@ -584,7 +575,8 @@ export function useMatchMachine() {
     }
     if (requestLock && !engineRef.current && canvasRef.current) {
       try {
-        canvasRef.current.requestPointerLock();
+        // The controller retries after initialization and handles any denial in the HUD.
+        canvasRef.current.requestPointerLock()?.catch(() => {});
       } catch {
         // Browser may reject pointer lock before canvas is interactive
       }
@@ -770,6 +762,10 @@ export function useMatchMachine() {
 
   const selectTacticalEquipment = useCallback(
     (id: TacticalEquipmentId) => {
+      if (isActiveMultiplayerStatus(stateRef.current.status)) {
+        id = onlineEquipment(id);
+        networkRef.current?.selectEquipment(id);
+      }
       engineBufferRef.current.dispatch(
         (engine) => engine.selectTacticalEquipment(id),
         'selectTacticalEquipment'
@@ -822,6 +818,7 @@ export function useMatchMachine() {
             ...options,
             characterId: latestSettings.selectedCharacterId,
             weaponId: latestSettings.selectedGunId,
+            tacticalId: onlineEquipment(latestSettings.tacticalEquipmentId),
             playerToken: identityTokenRef.current ?? loadPlayerIdentity()?.token,
           },
           epoch
@@ -888,6 +885,7 @@ export function useMatchMachine() {
         winner: '',
         bombState: null,
         players: buildSoloLobbyPlayers(
+          mode,
           'blue',
           options.botCount,
           safeName,
@@ -940,7 +938,8 @@ export function useMatchMachine() {
           latestSettings.selectedCharacterId,
           latestSettings.selectedGunId,
           epoch,
-          identityTokenRef.current ?? loadPlayerIdentity()?.token
+          identityTokenRef.current ?? loadPlayerIdentity()?.token,
+          onlineEquipment(latestSettings.tacticalEquipmentId)
         );
 
         if (stateRef.current.connectionEpoch !== epoch) {
@@ -1038,7 +1037,8 @@ export function useMatchMachine() {
           friendlyFire: patch.friendlyFire ?? snap.friendlyFire,
           botCount: nextBotCount,
           players: buildSoloLobbyPlayers(
-            localPlayer?.team ?? 'blue',
+            nextMode,
+            nextMode === 'ffa' ? 'blue' : localPlayer?.team ?? 'blue',
             nextBotCount,
             localPlayer?.name ?? stateRef.current.settings.callsign,
             localPlayer?.characterId ?? stateRef.current.settings.selectedCharacterId,
@@ -1079,7 +1079,6 @@ export function useMatchMachine() {
       const nextState = dispatchAction({ type: 'START_SOLO_CUSTOM_MATCH' });
       if (nextState.status !== 'offline_playing') return;
       navigateToRoute(deriveActiveRoute(nextState));
-      const botsPerTeam = snap.botCount === 0 ? 0 : Math.max(1, Math.ceil(snap.botCount / 2));
       activatePendingMatchOverlay(true);
       engineBufferRef.current.dispatch(
         (engine) =>
@@ -1087,7 +1086,9 @@ export function useMatchMachine() {
             mode: snap.mode,
             killLimit: snap.killLimit,
             timeLimitSec: snap.timeLimit,
-            botsPerTeam,
+            botCount: snap.botCount,
+            localTeam: localPlayer?.team,
+            friendlyFire: snap.friendlyFire,
             isCustomMatch: true,
             playerName: localPlayer?.name ?? stateRef.current.settings.callsign,
           }),
@@ -1107,6 +1108,7 @@ export function useMatchMachine() {
       const nextSnapshot: LobbyRoomSnapshot = {
         ...snap,
         players: buildSoloLobbyPlayers(
+          normalizeGameMode(snap.mode),
           nextTeam,
           snap.botCount,
           playerName,

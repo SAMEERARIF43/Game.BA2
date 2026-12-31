@@ -495,6 +495,7 @@ export interface KillerBannerInfo {
 
 export interface HudState {
   isPointerLocked: boolean;
+  pointerLockFailed?: boolean;
   health: number;
   maxHealth: number;
   isAlive: boolean;

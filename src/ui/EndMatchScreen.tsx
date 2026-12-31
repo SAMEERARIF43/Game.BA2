@@ -73,15 +73,11 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
         ? 'Victory — Free-For-All Champion'
         : `Match Complete — ${match.winnerName || 'Opponent'} Wins`
       : 'Draw Match'
-    : match.winner === 'blue'
-      ? isBomb
-        ? 'Victory — Attackers'
-        : 'Victory — Blue Task Force'
-      : match.winner === 'red'
-        ? isBomb
-          ? 'Defeat — Defenders'
-          : 'Defeat — Red Opposition'
-        : 'Draw Match';
+    : match.winner === 'blue' || match.winner === 'red'
+      ? `${match.winner === localTeam ? 'Victory' : 'Defeat'} — ${match.winner === 'blue'
+          ? isBomb ? 'Attackers' : 'Blue Task Force'
+          : isBomb ? 'Defenders' : 'Red Opposition'}`
+      : 'Draw Match';
 
   const headlineColor = isFfa
     ? match.winnerParticipantId === localParticipantId

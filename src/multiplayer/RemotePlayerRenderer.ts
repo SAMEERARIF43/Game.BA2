@@ -67,6 +67,7 @@ export class RemotePlayerRenderer {
   private redPalette: OperatorPalette;
   private blueTracerMat: StandardMaterial;
   private redTracerMat: StandardMaterial;
+  private paletteApplied = false;
   private blueHex = '#3b82f6';
   private redHex = '#ef4444';
   private readonly fireStartScratch = new Vector3();
@@ -103,6 +104,10 @@ export class RemotePlayerRenderer {
   }
 
   public setTeamColors(blueHex: string, redHex: string): void {
+    if (this.paletteApplied && this.blueHex === blueHex && this.redHex === redHex) return;
+    const blueChanged = this.blueHex !== blueHex;
+    const redChanged = this.redHex !== redHex;
+    this.paletteApplied = true;
     this.blueHex = blueHex;
     this.redHex = redHex;
     updateOperatorPaletteTeamColor(this.bluePalette, blueHex);
@@ -130,7 +135,9 @@ export class RemotePlayerRenderer {
     }
 
     for (const avatar of this.avatars.values()) {
-      this.drawNameplate(avatar.nameplateTex, avatar.name, avatar.team);
+      if (avatar.team === 'blue' ? blueChanged : redChanged) {
+        this.drawNameplate(avatar.nameplateTex, avatar.name, avatar.team);
+      }
     }
   }
 
@@ -168,6 +175,9 @@ export class RemotePlayerRenderer {
         }
         avatar = this.createAvatar(p);
         this.avatars.set(p.id, avatar);
+      } else if (avatar.name !== p.name) {
+        avatar.name = p.name;
+        this.drawNameplate(avatar.nameplateTex, avatar.name, avatar.team);
       }
 
       avatar.targetPos.set(p.x, p.y, p.z);

@@ -1,5 +1,7 @@
+import { soloBots } from './soloRoster';
 import {
   BOMB_DEFUSE_DURATION_SEC,
+  advanceBombProgress,
   BOMB_DETONATE_DURATION_SEC,
   BOMB_PLANT_DURATION_SEC,
   BOMB_ROUND_DURATION_SEC,
@@ -8,6 +10,7 @@ import {
   BOMB_SITE_RADIUS,
   BombSiteId,
   DEFAULT_MATCH_TIME_LIMIT_SEC,
+  getModeDefaultLimits,
   FFA_DEFAULT_KILL_LIMIT,
   FFA_RESPAWN_DELAY_SEC,
   GameMode,
@@ -71,6 +74,11 @@ export class MatchManager {
   private killFeed: KillFeedEntry[] = [];
   private killFeedSeq = 0;
   private isCustomMatch = false;
+  private localTeam: TeamId = 'blue';
+  private friendlyFire = false;
+
+  public getLocalTeam(): TeamId { return this.localTeam; }
+  public allowsFriendlyFire(): boolean { return this.friendlyFire; }
   private localChatHistory: ChatMessage[] = [];
   private localChatSeq = 0;
   private bombSites: MatchBombSite[] = [...DEFAULT_BOMB_SITES];
@@ -188,7 +196,7 @@ export class MatchManager {
       id: `offline_chat_${++this.localChatSeq}`,
       senderId: sender?.id ?? 'player',
       senderName: sender?.name?.trim() || 'You',
-      senderTeam: sender?.team ?? 'blue',
+      senderTeam: sender?.team ?? this.localTeam,
       channel: resolvedChannel,
       text: validated.text,
       timestamp: Date.now(),
@@ -213,6 +221,8 @@ export class MatchManager {
     timeLimit?: number;
     timeLimitSec?: number;
     botCount?: number;
+    localTeam?: TeamId;
+    friendlyFire?: boolean;
     botsPerTeam?: number;
     roundsToWin?: number;
     isCustomMatch?: boolean;
@@ -222,7 +232,7 @@ export class MatchManager {
     const botsPerTeam =
       options.botsPerTeam ?? Math.max(1, Math.ceil((options.botCount ?? 0) / 2));
     const resolvedMapName = options.mapName ?? options.roomName ?? options.mapId;
-    const killLimit = options.killLimit ?? DEFAULT_KILL_LIMIT;
+    const killLimit = options.killLimit ?? getModeDefaultLimits(normalizeGameMode(options.mode)).killLimit;
     const timeLimitSec = options.timeLimitSec ?? options.timeLimit;
     this.configureMatch(options.mapId, resolvedMapName, killLimit, botsPerTeam, {
       mode: options.mode,
@@ -230,6 +240,9 @@ export class MatchManager {
       roundsToWin: options.roundsToWin,
       isCustomMatch: options.isCustomMatch,
       playerName: options.playerName,
+      localTeam: options.localTeam,
+      friendlyFire: options.friendlyFire,
+      botCount: options.botCount,
       bombSites: options.bombSites,
     });
   }
@@ -245,6 +258,9 @@ export class MatchManager {
       roundsToWin?: number;
       isCustomMatch?: boolean;
       playerName?: string;
+      botCount?: number;
+      localTeam?: TeamId;
+      friendlyFire?: boolean;
       bombSites?: MatchBombSite[];
     }
   ): void {
@@ -293,11 +309,13 @@ export class MatchManager {
     }
 
     const playerName = options?.playerName?.trim() || 'You';
-    // Register local human player on Blue team (Attackers in bomb mode)
+    this.localTeam = mode === 'ffa' ? 'blue' : options?.localTeam ?? 'blue';
+    this.friendlyFire = mode !== 'ffa' && Boolean(options?.friendlyFire);
+    const totalBots = options?.botCount ?? (2 * botsPerTeam - 1);
     this.participants.set('player', {
       id: 'player',
       name: playerName,
-      team: 'blue',
+      team: this.localTeam,
       isPlayer: true,
       kills: 0,
       deaths: 0,
@@ -305,63 +323,9 @@ export class MatchManager {
       respawnTimer: 0,
     });
 
-    if (mode === 'ffa') {
-      const totalFfaBots = Math.max(1, Math.min(11, botsPerTeam * 2 - 1));
-      const ffaCallsigns = [
-        'Viper-1',
-        'Reaper-2',
-        'Kodiak-3',
-        'Shadow-4',
-        'Talon-5',
-        'Vanguard-6',
-        'Ghost-7',
-        'Echo-8',
-        'Specter-9',
-        'Nomad-10',
-        'Apex-11',
-      ];
-      for (let i = 0; i < totalFfaBots; i++) {
-        const id = `bot_ffa_${i + 1}`;
-        this.participants.set(id, {
-          id,
-          name: ffaCallsigns[i] ?? `Rogue-${i + 1}`,
-          team: 'red',
-          isPlayer: false,
-          kills: 0,
-          deaths: 0,
-          isAlive: true,
-          respawnTimer: 0,
-        });
-      }
-      this.bombState = this.createEmptyBombState(null, null);
-      return;
-    }
-
-    // botsPerTeam is per-team size; the local human fills one Blue slot.
-    const blueBotCount = Math.max(0, botsPerTeam - 1);
-    const blueCallsigns = ['Vanguard-1', 'Ghost-2', 'Echo-3', 'Specter-4', 'Nomad-5'];
-    for (let i = 0; i < blueBotCount; i++) {
-      const id = `bot_blue_${i + 1}`;
-      this.participants.set(id, {
-        id,
-        name: blueCallsigns[i] ?? `Blue-${i + 1}`,
-        team: 'blue',
-        isPlayer: false,
-        kills: 0,
-        deaths: 0,
-        isAlive: true,
-        respawnTimer: 0,
-      });
-    }
-
-    // Register Red enemy bots
-    const redCallsigns = ['Viper-1', 'Reaper-2', 'Kodiak-3', 'Shadow-4', 'Talon-5'];
-    for (let i = 0; i < botsPerTeam; i++) {
-      const id = `bot_red_${i + 1}`;
-      this.participants.set(id, {
-        id,
-        name: redCallsigns[i] ?? `Red-${i + 1}`,
-        team: 'red',
+    for (const bot of soloBots(mode, this.localTeam, totalBots)) {
+      this.participants.set(bot.id, {
+        ...bot,
         isPlayer: false,
         kills: 0,
         deaths: 0,
@@ -371,7 +335,7 @@ export class MatchManager {
     }
 
     if (mode === 'bomb') {
-      this.bombState = this.createEmptyBombState('player', playerName);
+      this.assignBombCarrier();
     } else {
       this.bombState = this.createEmptyBombState(null, null);
     }
@@ -446,6 +410,13 @@ export class MatchManager {
     return Math.hypot(x - this.bombState.plantX, z - this.bombState.plantZ) <= BOMB_SITE_RADIUS;
   }
 
+  public cancelBombInteraction(actorId: string): void {
+    if (this.bombState.actionPlayerId !== actorId) return;
+    this.bombState.actionPlayerId = null;
+    this.bombState.actionType = null;
+    this.bombState.actionProgress = 0;
+  }
+
   public updateBombInteraction(
     actor: { id: string; team: TeamId; x: number; y: number; z: number; isAlive: boolean },
     holdingE: boolean,
@@ -456,11 +427,7 @@ export class MatchManager {
     }
 
     if (!actor.isAlive || !holdingE) {
-      if (this.bombState.actionPlayerId === actor.id) {
-        this.bombState.actionPlayerId = null;
-        this.bombState.actionType = null;
-        this.bombState.actionProgress = 0;
-      }
+      this.cancelBombInteraction(actor.id);
       return {};
     }
 
@@ -474,11 +441,7 @@ export class MatchManager {
       const site = this.getBombPlantSiteForPos(actor.x, actor.z);
 
       if (!canCarry || !site) {
-        if (this.bombState.actionPlayerId === actor.id) {
-          this.bombState.actionPlayerId = null;
-          this.bombState.actionType = null;
-          this.bombState.actionProgress = 0;
-        }
+        this.cancelBombInteraction(actor.id);
         return {};
       }
 
@@ -499,7 +462,7 @@ export class MatchManager {
         this.bombState.actionType === 'plant'
           ? this.bombState.actionProgress
           : 0;
-      const nextProgress = Math.min(1, prevProgress + dt / BOMB_PLANT_DURATION_SEC);
+      const nextProgress = advanceBombProgress(prevProgress, dt, BOMB_PLANT_DURATION_SEC);
 
       this.bombState.actionPlayerId = actor.id;
       this.bombState.actionType = 'plant';
@@ -527,11 +490,7 @@ export class MatchManager {
     // Defuse logic: defender (red) within range of planted bomb
     if (this.bombState.phase === 'planted' && actor.team === 'red') {
       if (!this.isWithinPlantedBomb(actor.x, actor.z)) {
-        if (this.bombState.actionPlayerId === actor.id) {
-          this.bombState.actionPlayerId = null;
-          this.bombState.actionType = null;
-          this.bombState.actionProgress = 0;
-        }
+        this.cancelBombInteraction(actor.id);
         return {};
       }
 
@@ -547,7 +506,7 @@ export class MatchManager {
         this.bombState.actionType === 'defuse'
           ? this.bombState.actionProgress
           : 0;
-      const nextProgress = Math.min(1, prevProgress + dt / BOMB_DEFUSE_DURATION_SEC);
+      const nextProgress = advanceBombProgress(prevProgress, dt, BOMB_DEFUSE_DURATION_SEC);
 
       this.bombState.actionPlayerId = actor.id;
       this.bombState.actionType = 'defuse';
@@ -597,23 +556,19 @@ export class MatchManager {
     this.bombState.roundTransitionTimerSec = BOMB_ROUND_END_DELAY_SEC;
   }
 
+  private assignBombCarrier(): void {
+    const carrier = Array.from(this.participants.values()).find(p => p.team === 'blue' && p.isAlive);
+    this.bombState = this.createEmptyBombState(carrier?.id ?? null, carrier?.name ?? null);
+  }
+
   private startNextBombRound(): void {
     this.roundNumber += 1;
-    this.timeRemainingSec = BOMB_ROUND_DURATION_SEC;
-
-    let nextCarrier: MatchParticipant | undefined = this.participants.get('player');
-    this.participants.forEach((p) => {
+    this.timeRemainingSec = this.timeLimitSec;
+    this.participants.forEach(p => {
       p.isAlive = true;
       p.respawnTimer = 0;
-      if (!nextCarrier && p.team === 'blue') {
-        nextCarrier = p;
-      }
     });
-
-    this.bombState = this.createEmptyBombState(
-      nextCarrier?.id ?? null,
-      nextCarrier?.name ?? null
-    );
+    this.assignBombCarrier();
     this.pendingRoundReset = true;
   }
 
@@ -637,7 +592,7 @@ export class MatchManager {
     const victim = this.participants.get(victimId);
     if (!killer || !victim) return;
 
-    const hostileKill = checkActorsHostile(this.mode, killer, victim, true);
+    const hostileKill = checkActorsHostile(this.mode, killer, victim);
     if (killer.id !== victim.id && hostileKill) {
       killer.kills += 1;
       this.participantsSortDirty = true;
@@ -687,11 +642,7 @@ export class MatchManager {
     }
 
     if (this.mode === 'bomb') {
-      if (this.bombState.actionPlayerId === victim.id) {
-        this.bombState.actionPlayerId = null;
-        this.bombState.actionType = null;
-        this.bombState.actionProgress = 0;
-      }
+      this.cancelBombInteraction(victim.id);
 
       if (
         this.bombState.phase === 'unplanted' &&

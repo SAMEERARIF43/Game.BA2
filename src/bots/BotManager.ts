@@ -130,6 +130,10 @@ const BOT_STRAFE_SPEED = 3.2;
 const BOT_DETECT_RANGE = 42;
 const BOT_WEAPON_DAMAGE = 16;
 
+function backLineSpawn(spot: Vector3): Vector3 {
+  return new Vector3(spot.x, spot.y, Math.sign(spot.z) * 26);
+}
+
 export class BotManager {
   private scene: Scene;
   private match: MatchManager;
@@ -232,6 +236,7 @@ export class BotManager {
 
   public resetBotsForNewRound(): void {
     this.smokeClouds = [];
+    for (const bot of this.bots) bot.isAlive = false;
     for (const bot of this.bots) {
       this.respawnBot(bot);
     }
@@ -246,59 +251,24 @@ export class BotManager {
     this.mapDef = mapDef;
     this.ensureOperatorPalettes();
 
-    const blueWeaponNames = ['AK-47 Heavy Rifle', 'Vector-9 SMG', 'M870 Combat Shotgun', 'AWP-50 Sniper'];
-    const redWeaponNames = ['AK-47 Heavy Rifle', 'Vector-9 SMG', 'M870 Combat Shotgun', 'AWP-50 Sniper'];
-
-    const blueSpawnPool =
-      mapDef.blueSpawns.length > 1 ? mapDef.blueSpawns.slice(1) : mapDef.blueSpawns;
-    blueBots.forEach((p, idx) => {
-      const baseSpawn = blueSpawnPool[idx % blueSpawnPool.length] ?? new Vector3(-16, 1, -20);
-      const stackIndex = Math.floor(idx / Math.max(1, blueSpawnPool.length));
-      const spawn =
-        stackIndex === 0
-          ? baseSpawn
-          : new Vector3(
-              baseSpawn.x + (idx % 2 === 0 ? 1.8 : -1.8) * stackIndex,
-              baseSpawn.y,
-              baseSpawn.z
-            );
-      this.createBotAgent(
-        p.id,
-        p.name,
-        'blue',
-        blueWeaponNames[idx % blueWeaponNames.length],
-        spawn,
-        0
-      );
-    });
-
-    const ffaSpawns = [...mapDef.blueSpawns.slice(1), ...mapDef.redSpawns];
-    redBots.forEach((p, idx) => {
-      const spawns =
-        this.gameMode === 'ffa'
-          ? ffaSpawns.length > 0
-            ? ffaSpawns
-            : mapDef.redSpawns
-          : mapDef.redSpawns;
-      const baseSpawn = spawns[idx % spawns.length] ?? new Vector3(16, 1, 20);
-      const stackIndex = Math.floor(idx / Math.max(1, spawns.length));
-      const spawn =
-        stackIndex === 0
-          ? baseSpawn
-          : new Vector3(
-              baseSpawn.x + (idx % 2 === 0 ? 1.8 : -1.8) * stackIndex,
-              baseSpawn.y,
-              baseSpawn.z
-            );
-      this.createBotAgent(
-        p.id,
-        p.name,
-        'red',
-        redWeaponNames[idx % redWeaponNames.length],
-        spawn,
-        this.gameMode === 'ffa' ? Math.atan2(-spawn.x, -spawn.z) : Math.PI
-      );
-    });
+    const weapons = ['AK-47 Heavy Rifle', 'Vector-9 SMG', 'M870 Combat Shotgun', 'AWP-50 Sniper'];
+    const localTeam = this.match.getLocalTeam();
+    const blue = mapDef.blueSpawns.slice(localTeam === 'blue' ? 1 : 0);
+    const red = mapDef.redSpawns.slice(localTeam === 'red' ? 1 : 0);
+    const place = (bots: MatchParticipant[], starts: Vector3[]) => {
+      // Reserve the local player's first slot. The sixth player on a side
+      // uses the same clear back line as the respawn selector.
+      const slots = [...starts, ...starts.map(backLineSpawn)];
+      bots.forEach((p, i) => {
+        const spawn = slots[i];
+        const yaw = this.gameMode === 'ffa'
+          ? Math.atan2(-spawn.x, -spawn.z)
+          : p.team === 'blue' ? 0 : Math.PI;
+        this.createBotAgent(p.id, p.name, p.team, weapons[i % weapons.length], spawn, yaw);
+      });
+    };
+    place(blueBots, blue);
+    place(redBots, this.gameMode === 'ffa' ? [...blue, ...red] : red);
   }
 
   private ensureOperatorPalettes(): void {
@@ -441,7 +411,7 @@ export class BotManager {
     let hits = 0;
     for (const bot of this.bots) {
       if (!bot.isAlive) continue;
-      if (!isHostile(this.gameMode, { id: 'player', team: 'blue' }, { id: bot.id, team: bot.team })) {
+      if (!this.match.isHostile('player', bot.id, this.match.allowsFriendlyFire())) {
         continue;
       }
       const dist = Vector3.Distance(
@@ -463,7 +433,7 @@ export class BotManager {
       );
       if (res && res.damageApplied > 0) {
         hits += 1;
-        if (res.killed) {
+        if (res.killed && this.match.isHostile('player', bot.id)) {
           onKill({
             victimId: res.botId,
             victimName: res.botName,
@@ -484,7 +454,7 @@ export class BotManager {
     let affected = 0;
     for (const bot of this.bots) {
       if (!bot.isAlive) continue;
-      if (!isHostile(this.gameMode, { id: 'player', team: 'blue' }, { id: bot.id, team: bot.team })) {
+      if (!this.match.isHostile('player', bot.id, this.match.allowsFriendlyFire())) {
         continue;
       }
       const dist = Vector3.Distance(
@@ -525,7 +495,7 @@ export class BotManager {
         out.push(bot.root.position.clone());
       }
     }
-    if ((forTeam === 'red' || this.gameMode === 'ffa') && excludeBotId !== 'player') {
+    if ((forTeam !== this.match.getLocalTeam() || this.gameMode === 'ffa') && excludeBotId !== 'player') {
       const p = this.callbacks.getPlayerTarget();
       if (p.isAlive) out.push(p.position.clone());
     }
@@ -542,21 +512,21 @@ export class BotManager {
           : this.mapDef.redSpawns;
     const enemies = this.getLivingEnemyPositions(team, excludeActorId);
 
-    if (enemies.length === 0) {
-      return candidates[Math.floor(Math.random() * candidates.length)].clone();
+    const occupied = this.bots.filter(b => b.id !== excludeActorId && b.isAlive).map(b => b.root.position);
+    const player = this.callbacks.getPlayerTarget();
+    if (excludeActorId !== 'player' && player.isAlive) occupied.push(player.position);
+    const slots = [...candidates];
+    if (occupied.length >= candidates.length) {
+      slots.push(...candidates.map(backLineSpawn));
     }
-
-    let bestSpawn = candidates[0];
-    let bestMinDist = -1;
-
-    for (const spawn of candidates) {
-      let minDist = Infinity;
-      for (const e of enemies) {
-        const d = Vector3.DistanceSquared(spawn, e);
-        if (d < minDist) minDist = d;
-      }
-      if (minDist > bestMinDist) {
-        bestMinDist = minDist;
+    let bestSpawn = slots[0];
+    let bestScore = -Infinity;
+    for (const spawn of slots) {
+      const spacing = Math.min(...occupied.map(p => Math.hypot(p.x - spawn.x, p.z - spawn.z)));
+      const safety = Math.min(80, ...enemies.map(e => Math.hypot(e.x - spawn.x, e.z - spawn.z)));
+      const score = spacing < 1.6 ? spacing - 100 : safety + Math.random() * 0.1;
+      if (score > bestScore) {
+        bestScore = score;
         bestSpawn = spawn;
       }
     }
@@ -718,6 +688,7 @@ export class BotManager {
     const speedScale = bot.blindTimer > 0 ? 0.35 : bot.slowTimer > 0 ? 0.48 : 1.0;
 
     if (bot.blindTimer > 0) {
+      if (this.gameMode === 'bomb') this.match.cancelBombInteraction(bot.id);
       bot.targetEnemyId = null;
       bot.targetEnemyPos = null;
       bot.movementScratch.set(
@@ -742,6 +713,7 @@ export class BotManager {
     }
 
     if (bot.targetEnemyId && bot.targetEnemyPos) {
+      if (this.gameMode === 'bomb') this.match.cancelBombInteraction(bot.id);
       if (bot.lostSightTimer > 0) {
         bot.lostSightTimer -= dt;
         if (bot.lostSightTimer <= 0) {
@@ -843,6 +815,7 @@ export class BotManager {
         }
         bot.currentWaypoint = new Vector3(bombState.plantX, 0.2, bombState.plantZ);
       }
+      this.match.cancelBombInteraction(bot.id);
     }
 
     const toWaypointX = bot.currentWaypoint.x - bot.root.position.x;
@@ -978,7 +951,7 @@ export class BotManager {
       }
     }
 
-    if (this.gameMode === 'ffa' || bot.team === 'red') {
+    if (this.gameMode === 'ffa' || bot.team !== this.match.getLocalTeam()) {
       const player = this.callbacks.getPlayerTarget();
       if (player.isAlive) {
         const playerChest = bot.scanTargetScratch.set(
@@ -1093,7 +1066,7 @@ export class BotManager {
     bot.shotRay.length = 90;
 
     const prevPickable = player.collider.isPickable;
-    player.collider.isPickable = player.isAlive && (this.gameMode === 'ffa' || bot.team === 'red');
+    player.collider.isPickable = player.isAlive && (this.gameMode === 'ffa' || bot.team !== this.match.getLocalTeam());
 
     let pick;
     try {
@@ -1138,7 +1111,7 @@ export class BotManager {
 
     if (
       pick.pickedMesh === player.collider &&
-      (this.gameMode === 'ffa' || bot.team === 'red') &&
+      (this.gameMode === 'ffa' || bot.team !== this.match.getLocalTeam()) &&
       player.isAlive
     ) {
       const headshot = Math.random() < 0.14;

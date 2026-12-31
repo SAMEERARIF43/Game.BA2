@@ -15,6 +15,7 @@ import {
   UniversalCamera,
   Vector3,
 } from '@babylonjs/core';
+import type { AmmoUpdate, ReloadIntent } from '../multiplayer/types';
 import { BotManager } from '../bots/BotManager';
 import { TeamId } from '../maps/types';
 import { AudioEngine } from './AudioEngine';
@@ -115,6 +116,7 @@ export interface NetworkShotPellet {
 }
 
 export interface NetworkShotPayload {
+  sequence?: number;
   muzzle: Vector3;
   endPoint: Vector3;
   weaponId: WeaponId;
@@ -252,6 +254,8 @@ export class WeaponSystem {
   private scopeMagnification: 4 | 6 | 8 = 4;
 
   private multiplayerMode = false;
+  private ammoSequence = 0;
+  public onReloadIntent?: (intent: ReloadIntent) => void;
   private gameMode: GameMode = 'tdm';
   private localTeam: TeamId = 'blue';
   private friendlyFire = false;
@@ -736,7 +740,30 @@ export class WeaponSystem {
     this.tryFire();
   }
 
+  // Ignore acknowledgements overtaken by a newer local prediction, a switch
+  // or a respawn. The newest reply contains the entire primary magazine.
+  public reconcileAmmo(update: AmmoUpdate): void {
+    if (!this.multiplayerMode || update.sequence !== this.ammoSequence ||
+        update.weaponId !== this.equippedGunId) return;
+    const slot = this.slots[update.weaponId];
+    const completed = this.isReloading && update.ammoInMag > slot.ammoInMag;
+    slot.ammoInMag = update.ammoInMag;
+    slot.reserveAmmo = update.reserveAmmo;
+    this.isReloading = update.reloadRemainingMs > 0 && this.activeId !== 'knife';
+    if (!this.isReloading) {
+      this.reloadElapsed = 0;
+      this.reloadMagClickPlayed = false;
+      if (completed) this.audio.playReloadComplete();
+    }
+  }
+
+  private sendReloadIntent(action: ReloadIntent['action']): void {
+    if (!this.multiplayerMode) return;
+    this.onReloadIntent?.({ action, weaponId: this.equippedGunId, sequence: ++this.ammoSequence });
+  }
+
   public cancelTransientActions(): void {
+    if (this.isReloading) this.sendReloadIntent('cancel_reload');
     this.isReloading = false;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
@@ -764,6 +791,7 @@ export class WeaponSystem {
   }
 
   public selectWeapon(id: WeaponId, silent = false): void {
+    if (this.isReloading) this.sendReloadIntent('cancel_reload');
     const normalizedId = normalizeWeaponId(id, this.equippedGunId);
     const targetEnabled = this.models.get(normalizedId)?.root.isEnabled() ?? false;
     if (normalizedId !== 'knife') {
@@ -827,7 +855,7 @@ export class WeaponSystem {
     }
     this.bindViewModelLights();
 
-    if (this.autoReload && this.viewModelVisible && normalizedId !== 'knife') {
+    if (this.autoReload && this.viewModelVisible && normalizedId !== 'knife' && !(silent && this.multiplayerMode)) {
       const gunSlot = this.slots[this.equippedGunId];
       if (gunSlot.ammoInMag === 0 && gunSlot.reserveAmmo > 0) {
         this.startReload();
@@ -872,6 +900,7 @@ export class WeaponSystem {
     this.isReloading = true;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
+    this.sendReloadIntent('player_reload');
     this.audio.playReloadStart();
   }
 
@@ -887,6 +916,7 @@ export class WeaponSystem {
   }
 
   public resetForLife(): void {
+    this.ammoSequence++;
     this.resupplyAll();
     this.gunFireCooldown = 0;
     this.knifeCooldown = 0;
@@ -953,7 +983,10 @@ export class WeaponSystem {
   public update(dt: number): void {
     const clampedDt = Math.min(dt, 0.05);
 
-    this.gunFireCooldown = Math.max(0, this.gunFireCooldown - clampedDt);
+    // Only a held trigger can carry the fraction of the frame past a shot deadline.
+    const remaining = this.gunFireCooldown - clampedDt;
+    const overshoot = this.gunFireCooldown > 0 ? Math.max(0, -remaining) : 0;
+    this.gunFireCooldown = remaining > 1e-9 ? remaining : 0;
     this.knifeCooldown = Math.max(0, this.knifeCooldown - clampedDt);
     this.spreadBloom = Math.max(0, this.spreadBloom - clampedDt * 0.045);
 
@@ -1010,7 +1043,7 @@ export class WeaponSystem {
         this.reloadMagClickPlayed = true;
         this.audio.playReloadMagIn();
       }
-      if (this.reloadElapsed >= effectiveReloadTime) {
+      if (!this.multiplayerMode && this.reloadElapsed >= effectiveReloadTime) {
         const state = this.slots[this.equippedGunId];
         const needed = cfg.magSize - state.ammoInMag;
         const transfer = Math.min(needed, state.reserveAmmo);
@@ -1026,7 +1059,7 @@ export class WeaponSystem {
     if (this.viewModelVisible && this.player.getIsFireHeld()) {
       const cfg = this.getActiveConfig();
       if (cfg.fireMode === 'auto') {
-        this.tryFire();
+        this.tryFire(overshoot);
       } else if (!this.semiTriggerConsumed) {
         this.tryFire();
         this.semiTriggerConsumed = true;
@@ -1074,7 +1107,7 @@ export class WeaponSystem {
     }
   }
 
-  private tryFire(): void {
+  private tryFire(overshoot = 0): void {
     if (this.isReloading) return;
 
     const cfg = this.getActiveConfig();
@@ -1112,7 +1145,7 @@ export class WeaponSystem {
     }
 
     state.ammoInMag -= 1;
-    this.gunFireCooldown = 60 / cfg.rpm;
+    this.gunFireCooldown = 60 / cfg.rpm - overshoot;
     this.shotsFired += 1;
 
     if (state.ammoInMag > 0 && state.ammoInMag === Math.ceil(cfg.magSize * 0.2)) {
@@ -1296,7 +1329,7 @@ export class WeaponSystem {
         if (result.zone === 'head') {
           this.headshots += 1;
         }
-        if (result.killed) {
+        if (result.killed && (this.gameMode === 'ffa' || result.team !== this.localTeam)) {
           this.eliminations += 1;
           this.onOfflineKill?.({
             victimId: result.botId,
@@ -1309,7 +1342,7 @@ export class WeaponSystem {
         this.lastHitMarker = {
           id: ++this.hitMarkerCounter,
           zone: result.zone,
-          killed: result.killed,
+          killed: result.killed && (this.gameMode === 'ffa' || result.team !== this.localTeam),
           timestamp: performance.now(),
         };
         this.audio.playHitMarker(result.zone === 'head');
@@ -1472,7 +1505,7 @@ export class WeaponSystem {
           if (result.zone === 'head') {
             anyHeadshot = true;
           }
-          if (result.killed) {
+          if (result.killed && (this.gameMode === 'ffa' || result.team !== this.localTeam)) {
             anyKilled = true;
             this.eliminations += 1;
             this.onOfflineKill?.({
@@ -1509,6 +1542,7 @@ export class WeaponSystem {
       this.onNetworkShot?.({
         muzzle: this.muzzleScratch,
         endPoint: this.primaryEndScratch,
+        sequence: ++this.ammoSequence,
         weaponId: cfg.id,
         targetId: primaryTargetId,
         zone: primaryZone,

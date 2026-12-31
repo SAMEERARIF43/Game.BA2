@@ -1,3 +1,12 @@
+import { beginReload, newMagazine, stepReload, validateRound } from '../validation/ammoValidation.ts';
+import { TACTICAL_EQUIPMENT, type GunId } from '../../src/game/types.ts';
+import { FRAG_GRENADE_DAMAGE } from '../../src/shared/gameplayConstants.ts';
+import {
+  ONLINE_COMBAT, isOnlineEquipment, onlineEquipment,
+  type AmmoUpdate, type OnlineEquipment, type ThrowIntent,
+} from '../../src/multiplayer/types.ts';
+import { getMapCollisionBoxes, hasLineOfSight, rayIntersectsAABB } from '../mapCollision.ts';
+import { chooseSpawn, navigate, strafe, type Route } from '../navigation.ts';
 import { randomUUID } from 'node:crypto';
 import { type Client, Room, ServerError } from '@colyseus/core';
 import {
@@ -9,6 +18,7 @@ import {
 } from '../mapSpawns.ts';
 import {
   MatchState,
+  SmokeSchema,
   type MatchStateType,
   PlayerSchema,
   type PlayerSchemaType,
@@ -21,6 +31,7 @@ import {
 } from '../../src/multiplayer/chat.ts';
 import {
   BOMB_DEFUSE_DURATION_SEC,
+  advanceBombProgress,
   BOMB_DETONATE_DURATION_SEC,
   BOMB_PLANT_DURATION_SEC,
   BOMB_ROUND_DURATION_SEC,
@@ -54,6 +65,7 @@ export interface CreateRoomOptions {
   password?: string;
   characterId?: string;
   weaponId?: string;
+  tacticalId?: string;
 }
 
 export interface JoinRoomOptions {
@@ -62,6 +74,7 @@ export interface JoinRoomOptions {
   password?: string;
   characterId?: string;
   weaponId?: string;
+  tacticalId?: string;
 }
 
 export interface PublicRoomSummary {
@@ -75,6 +88,7 @@ export interface PublicRoomSummary {
 }
 
 interface BotBrain {
+  route?: Route;
   waypointIndex: number;
   fireCooldownMs: number;
   yaw: number;
@@ -165,6 +179,14 @@ export interface MatchRoomDependencies {
   repositoryProvider?: () => PlayerRepository | null;
 }
 
+interface ThrownGrenade {
+  owner: PlayerSchemaType;
+  kind: OnlineEquipment;
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  remaining: number;
+}
+
 export class MatchRoom extends Room<{ state: MatchStateType }> {
   public maxClients = 12;
 
@@ -172,6 +194,11 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
   private readonly matchResultSink: (snapshot: CompletedMatchSnapshot) => void | Promise<void>;
   private roomPassword = '';
   private spawnProtectionUntil = new Map<string, number>();
+  private magazines = new Map<string, AmmoUpdate>();
+  private nextEquipment = new Map<string, OnlineEquipment>();
+  private throwCooldown = new Map<string, number>();
+  private grenades: ThrownGrenade[] = [];
+  private cloudId = 0;
   private lastShotAt = new Map<string, number>();
   private lastPingAt = new Map<string, number>();
   private lastChatAt = new Map<string, number>();
@@ -316,6 +343,8 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     const hasExplicitGun = typeof options.weaponId === 'string' && VALID_GUN_IDS.has(options.weaponId);
     const initialGun = hasExplicitGun ? String(options.weaponId) : 'ak47';
     player.weaponId = initialGun;
+    this.nextEquipment.set(player.id, onlineEquipment(options.tacticalId));
+    this.resetArsenal(player);
     if (hasExplicitGun) {
       this.equippedGunByPlayer.set(client.sessionId, initialGun);
     } else {
@@ -362,6 +391,9 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     }
     this.spawnProtectionUntil.delete(client.sessionId);
     this.lastShotAt.delete(client.sessionId);
+    this.magazines.delete(client.sessionId);
+    this.throwCooldown.delete(client.sessionId);
+    this.nextEquipment.delete(client.sessionId);
     this.lastPingAt.delete(client.sessionId);
     this.lastChatAt.delete(client.sessionId);
     this.equippedGunByPlayer.delete(client.sessionId);
@@ -397,9 +429,10 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
 
   public onDispose(): void {
     ACTIVE_ROOMS.delete(this.state?.roomCode || this.roomId);
+    this.clearOrdnance();
+    this.nextEquipment.clear();
     this.botBrains.clear();
     this.spawnProtectionUntil.clear();
-    this.lastShotAt.clear();
     this.lastPingAt.clear();
     this.lastChatAt.clear();
     this.equippedGunByPlayer.clear();
@@ -433,6 +466,165 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     const inferred = VALID_GUN_IDS.has(p.weaponId) ? p.weaponId : 'ak47';
     this.equippedGunByPlayer.set(p.id, inferred);
     return inferred;
+  }
+
+  private activeHuman(client: Client): PlayerSchemaType | undefined {
+    if (this.state.phase !== 'playing' || this.state.bombPhase === 'round_end') return;
+    const player = this.state.players.get(client.sessionId);
+    if (player?.isAlive && !player.isBot) return player;
+  }
+
+  private magazine(p: PlayerSchemaType): AmmoUpdate {
+    let mag = this.magazines.get(p.id);
+    if (!mag) {
+      mag = newMagazine(this.resolvePlayerEquippedGun(p) as GunId);
+      this.magazines.set(p.id, mag);
+    }
+    return mag;
+  }
+
+  private resetArsenal(p: PlayerSchemaType): void {
+    this.magazines.delete(p.id);
+    this.lastShotAt.delete(p.id);
+    this.throwCooldown.delete(p.id);
+    const kind = onlineEquipment(this.nextEquipment.get(p.id));
+    p.tacticalId = kind;
+    p.tacticalCharges = p.isBot ? 0 : TACTICAL_EQUIPMENT[kind].chargesPerSpawn;
+  }
+
+  private sendAmmo(p: PlayerSchemaType, mag: AmmoUpdate, sequence?: number): void {
+    if (typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence >= 0) mag.sequence = sequence;
+    this.clients.find(c => c.sessionId === p.id)?.send('ammo_state', { ...mag });
+  }
+
+  private cancelReload(p: PlayerSchemaType): void {
+    const mag = this.magazines.get(p.id);
+    if (!mag?.reloadRemainingMs) return;
+    mag.reloadRemainingMs = 0;
+    this.sendAmmo(p, mag);
+  }
+
+  private clearOrdnance(): void {
+    this.magazines.clear();
+    this.lastShotAt.clear();
+    this.throwCooldown.clear();
+    this.grenades.length = 0;
+    this.state.smokeClouds.clear();
+  }
+
+  private throwGrenade(p: PlayerSchemaType, data: ThrowIntent): void {
+    if (!isOnlineEquipment(data?.kind) || data.kind !== p.tacticalId ||
+        !(p.tacticalCharges > 0) || this.throwCooldown.has(p.id)) return;
+    const { kind, dx, dy, dz } = data;
+    if (![dx, dy, dz, p.x, p.y, p.z].every(Number.isFinite) ||
+        Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > 1 ||
+        Math.abs(Math.hypot(dx, dy, dz) - 1) > 0.001) return;
+    const x = p.x, y = p.y + 1.4, z = p.z;
+    const walls = getMapCollisionBoxes(this.state.mapId);
+    if (!walls || Math.abs(x) > 29.5 || Math.abs(z) > 29.5 || y < 0.25 || y > 22 ||
+        walls.some(b => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY &&
+          z >= b.minZ && z <= b.maxZ)) return;
+    const cfg = TACTICAL_EQUIPMENT[kind];
+    p.tacticalCharges--;
+    this.throwCooldown.set(p.id, cfg.cooldownSec);
+    this.grenades.push({
+      owner: p, kind, x, y, z, vx: dx * 18.5, vy: dy * 18.5 + 4.2, vz: dz * 18.5,
+      remaining: cfg.fuseSec,
+    });
+    this.broadcast('grenade_fx', {
+      stage: 'throw', kind, owner: p.id, charges: p.tacticalCharges, x, y, z, dx, dy, dz,
+    });
+  }
+
+  private advanceGrenade(g: ThrownGrenade, dt: number): void {
+    const walls = getMapCollisionBoxes(this.state.mapId);
+    if (!walls) return;
+    // Sweep the entire segment, including the first few centimetres at release.
+    // A solid stops forward travel. Gravity and floor bounces continue.
+    g.vy -= 20 * dt;
+    const speed = Math.hypot(g.vx, g.vy, g.vz);
+    if (!speed) return;
+    const dx = g.vx / speed, dy = g.vy / speed, dz = g.vz / speed;
+    let travel = speed * dt;
+    for (const box of walls) {
+      const hit = rayIntersectsAABB(g.x, g.y, g.z, dx, dy, dz, travel + 0.08, box);
+      if (hit.hit) travel = Math.min(travel, Math.max(0, hit.t - 0.05));
+    }
+    g.x = clamp(g.x + dx * travel, -29.5, 29.5);
+    g.y = clamp(g.y + dy * travel, 0.25, 24);
+    g.z = clamp(g.z + dz * travel, -29.5, 29.5);
+    if (travel < speed * dt) g.vx = g.vy = g.vz = 0;
+    if (g.y <= 0.25 && g.vy < 0) {
+      g.vy *= -0.42;
+      g.vx *= 0.72;
+      g.vz *= 0.72;
+    }
+  }
+
+  private detonate(g: ThrownGrenade): void {
+    const { x, y, z, kind, owner } = g;
+    const cfg = TACTICAL_EQUIPMENT[kind];
+    if (kind === 'smoke_grenade') {
+      const cloud = Object.assign(new SmokeSchema(), {
+        x, y, z, radius: cfg.radiusMeters, remainingSec: cfg.durationSec,
+      });
+      this.state.smokeClouds.set(String(++this.cloudId), cloud);
+      return;
+    }
+    this.broadcast('grenade_fx', { stage: 'blast', x, y, z });
+    const now = Date.now();
+    const mode = normalizeGameMode(this.state.mode, 'tdm');
+    for (const target of this.state.players.values()) {
+      if (this.state.phase !== 'playing' || this.state.bombPhase === 'round_end') break;
+      if (!target.isAlive || (this.spawnProtectionUntil.get(target.id) ?? 0) > now) continue;
+      if (target !== owner && !isHostile(mode, owner, target, this.state.friendlyFire)) continue;
+      const distance = Math.hypot(target.x - x, target.y + 0.9 - y, target.z - z);
+      if (distance > cfg.radiusMeters ||
+          !hasLineOfSight(x, y, z, target.x, target.y + 0.9, target.z, this.state.mapId)) continue;
+      const damage = Math.round(FRAG_GRENADE_DAMAGE * (1 - 0.65 * distance / cfg.radiusMeters));
+      this.applyDamage(owner, target, damage, cfg.name, 'body', false);
+    }
+  }
+
+  private stepOrdnance(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    for (const [id, mag] of this.magazines) {
+      const p = this.state.players.get(id);
+      if (p?.isAlive && stepReload(mag, dt) && !p.isBot) this.sendAmmo(p, mag);
+    }
+    for (const [id, seconds] of this.throwCooldown) {
+      if (seconds <= dt + 1e-8) this.throwCooldown.delete(id);
+      else this.throwCooldown.set(id, seconds - dt);
+    }
+    for (const [id, cloud] of this.state.smokeClouds) {
+      if (cloud.remainingSec <= dt + 1e-8) this.state.smokeClouds.delete(id);
+      else cloud.remainingSec -= dt;
+    }
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const grenade = this.grenades[i];
+      for (let left = Math.min(dt, grenade.remaining); left > 1e-8; left -= 0.05) {
+        this.advanceGrenade(grenade, Math.min(left, 0.05));
+      }
+      grenade.remaining -= dt;
+      if (grenade.remaining > 1e-8) continue;
+      this.grenades.splice(i, 1);
+      this.detonate(grenade);
+      if (this.grenades.length === 0) break; // A lethal blast may finish the round.
+    }
+  }
+
+  private smokeBlocks(from: PlayerSchemaType, to: PlayerSchemaType): boolean {
+    if (!this.state.smokeClouds.size) return false;
+    const dx = to.x - from.x, dy = to.y + 1.25 - (from.y + 1.35), dz = to.z - from.z;
+    const lengthSq = dx * dx + dy * dy + dz * dz;
+    if (lengthSq <= 0.05 ** 2) return false;
+    for (const cloud of this.state.smokeClouds.values()) {
+      // TacticalEffects places the cloud at +1.2 m. BotManager tests another +1.1 m.
+      const cx = cloud.x - from.x, cy = cloud.y + 2.3 - (from.y + 1.35), cz = cloud.z - from.z;
+      const t = clamp((cx * dx + cy * dy + cz * dz) / lengthSq, 0, 1);
+      if (Math.hypot(dx * t - cx, dy * t - cy, dz * t - cz) <= cloud.radius * 0.92) return true;
+    }
+    return false;
   }
 
   private registerMessageHandlers(): void {
@@ -568,11 +760,15 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       p.characterId = normalizeCharacterId(payload?.characterId);
     });
 
-    this.onMessage('select_loadout', (client, payload: { weaponId?: string; characterId?: string }) => {
+    this.onMessage('select_loadout', (client, payload: { weaponId?: string; characterId?: string; tacticalId?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
       if (isValidCharacterId(payload?.characterId)) {
         p.characterId = payload.characterId;
+      }
+      if (isOnlineEquipment(payload?.tacticalId)) {
+        this.nextEquipment.set(p.id, payload.tacticalId);
+        if (this.state.phase === 'lobby') p.tacticalId = payload.tacticalId;
       }
       if (typeof payload?.weaponId === 'string' && VALID_GUN_IDS.has(payload.weaponId)) {
         const nextGun = payload.weaponId;
@@ -642,6 +838,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           } else {
             const allowedGun = this.resolvePlayerEquippedGun(p);
             if (payload.weaponId === allowedGun || payload.weaponId === 'knife') {
+              if (payload.weaponId === 'knife') this.cancelReload(p);
               p.weaponId = payload.weaponId;
             }
           }
@@ -655,6 +852,30 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       }
     );
 
+    this.onMessage('player_reload', (client, data: { weaponId?: string; sequence?: number }) => {
+      const p = this.activeHuman(client);
+      if (!p) return;
+      const mag = this.magazine(p);
+      if (data?.weaponId === mag.weaponId && beginReload(mag)) p.weaponId = mag.weaponId;
+      this.sendAmmo(p, mag, data?.sequence);
+    });
+
+    this.onMessage('cancel_reload', (client, data: { sequence?: number }) => {
+      const p = this.activeHuman(client);
+      if (!p) return;
+      const mag = this.magazine(p);
+      mag.reloadRemainingMs = 0;
+      this.sendAmmo(p, mag, data?.sequence);
+    });
+
+    this.onMessage('throw_grenade', (client, data: ThrowIntent) => {
+      const p = this.activeHuman(client);
+      if (p) this.throwGrenade(p, data);
+    });
+
+    // No streak is implemented by the online rule set. Never relay client effects.
+    if (!ONLINE_COMBAT.killstreaks) this.onMessage('activate_killstreak', () => {});
+
     this.onMessage(
       'player_fire',
       (
@@ -667,6 +888,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           endY: number;
           endZ: number;
           weaponId: string;
+          sequence?: number;
           targetId?: string;
           zone?: 'head' | 'body';
           pellets?: Array<{
@@ -678,24 +900,29 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           }>;
         }
       ) => {
-        if (this.state.phase !== 'playing') return;
-        const shooter = this.state.players.get(client.sessionId);
-        if (!shooter || !shooter.isAlive) return;
-
-        const allowedGun = this.resolvePlayerEquippedGun(shooter);
-        const requestedWeaponId = typeof payload.weaponId === 'string' ? payload.weaponId : '';
-        if (requestedWeaponId !== allowedGun && requestedWeaponId !== 'knife') {
+        const shooter = this.activeHuman(client);
+        if (!shooter || !payload) return;
+        const mag = this.magazine(shooter);
+        const id = payload.weaponId;
+        const melee = id === 'knife';
+        const reply = () => {
+          // Pre-sequence clients don't consume acknowledgements.
+          if (payload.sequence !== undefined) this.sendAmmo(shooter, mag, payload.sequence);
+        };
+        if (!melee && (id !== mag.weaponId || mag.reloadRemainingMs > 0)) {
+          reply();
           return;
         }
-
-        const weapon = SERVER_WEAPONS[requestedWeaponId];
-        if (!weapon) return;
-        const now = Date.now();
-        const prevShot = this.lastShotAt.get(shooter.id) ?? 0;
-        if (now - prevShot < weapon.minFireIntervalMs * 0.72) {
+        const result = validateRound(id, mag.ammoInMag, this.lastShotAt.get(shooter.id), Date.now());
+        if (!result.valid) {
+          reply();
           return;
         }
-        this.lastShotAt.set(shooter.id, now);
+        if (melee) this.cancelReload(shooter);
+        mag.ammoInMag = result.currentAmmo;
+        this.lastShotAt.set(shooter.id, result.shotAt);
+        reply();
+        const weapon = SERVER_WEAPONS[id];
 
         // Broadcast visual muzzle/tracer to all other clients
         this.broadcast(
@@ -918,6 +1145,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     this.state.winnerId = '';
     this.state.winnerName = '';
     this.currentMatchId = randomUUID();
+    this.clearOrdnance();
     this.matchResultQueued = false;
     this.departedMatchPlayers.clear();
     this.bombPlantsBySession.clear();
@@ -936,11 +1164,13 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     this.state.phase = 'playing';
 
     this.spawnProtectionUntil.clear();
-    this.lastShotAt.clear();
     this.lastPingAt.clear();
     this.bombHoldingByPlayer.clear();
+    this.botBrains.clear();
 
     const now = Date.now();
+    // Reserve only this round's assignments, never stale lobby positions.
+    this.state.players.forEach(p => { p.isAlive = false; });
     this.state.players.forEach((p) => {
       p.kills = 0;
       p.deaths = 0;
@@ -958,11 +1188,12 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         p.weaponId = this.resolvePlayerEquippedGun(p);
       }
 
+      this.resetArsenal(p);
       const spawn = this.pickTeamSpawn(p.team as 'blue' | 'red', p.id);
       p.x = spawn.x;
       p.y = spawn.y;
       p.z = spawn.z;
-      p.rotY = p.team === 'blue' ? 0 : Math.PI;
+      p.rotY = this.state.mode === 'ffa' ? Math.atan2(-p.x, -p.z) : p.team === 'blue' ? 0 : Math.PI;
       p.pitch = 0;
       this.spawnProtectionUntil.set(p.id, now + 1500);
 
@@ -981,6 +1212,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
   }
 
   private resetToLobby(): void {
+    this.clearOrdnance();
     this.state.phase = 'lobby';
     this.state.blueScore = 0;
     this.state.redScore = 0;
@@ -1068,7 +1300,15 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     if (!validation.accepted) return;
 
     const { verifiedZone, damage, isHeadshot, weapon } = validation;
-    const hostileHit = isHostile(mode, shooter, target, true);
+    this.applyDamage(shooter, target, damage, weapon.name, verifiedZone ?? 'body', isHeadshot);
+  }
+
+  private applyDamage(
+    shooter: PlayerSchemaType, target: PlayerSchemaType, damage: number,
+    weaponName: string, verifiedZone: 'body' | 'head', isHeadshot: boolean
+  ): void {
+    const mode = normalizeGameMode(this.state.mode, 'tdm');
+    const hostileHit = this.state.players.get(shooter.id) === shooter && isHostile(mode, shooter, target);
     const distance = Math.hypot(target.x - shooter.x, target.y - shooter.y, target.z - shooter.z);
 
     target.health = Math.max(0, target.health - damage);
@@ -1078,7 +1318,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       const shooterClient = this.clients.find((c) => c.sessionId === shooter.id);
       shooterClient?.send('hit_confirm', {
         zone: verifiedZone,
-        killed,
+        killed: killed && hostileHit,
         damage,
       });
     }
@@ -1088,7 +1328,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       targetClient?.send('player_damaged', {
         damage,
         attackerName: shooter.name,
-        weaponName: weapon.name,
+        weaponName,
         headshot: isHeadshot,
         killed,
         attackerX: shooter.x,
@@ -1098,6 +1338,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     }
 
     if (killed) {
+      this.magazines.delete(target.id);
       target.isAlive = false;
       target.respawnTimer = mode === 'bomb' ? 0 : this.state.respawnDelay;
       target.deaths += 1;
@@ -1120,13 +1361,13 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         killerTeam: shooter.team,
         victimName: target.name,
         victimTeam: target.team,
-        weaponName: weapon.name,
+        weaponName,
         headshot: isHeadshot,
         distanceMeters: Math.round(distance * 10) / 10,
       });
 
       if (mode === 'ffa') {
-        if (shooter.kills >= this.state.killLimit) {
+        if (hostileHit && shooter.kills >= this.state.killLimit) {
           this.state.winnerId = shooter.id;
           this.state.winnerName = shooter.name;
           this.state.winner = shooter.team === 'red' ? 'red' : 'blue';
@@ -1178,6 +1419,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     } else {
       this.state.redScore += 1;
     }
+    this.clearOrdnance();
     this.state.roundWinner = winnerTeam;
     this.state.roundEndReason = reason;
     this.state.bombActionPlayerId = '';
@@ -1204,6 +1446,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     this.bombHoldingByPlayer.clear();
     this.resetServerBombStateFields(this.state, '');
 
+    this.state.players.forEach(p => { p.isAlive = false; });
     this.state.players.forEach((p) => {
       this.respawnPlayer(p, now);
     });
@@ -1250,7 +1493,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     if (!activeActor) {
       this.state.players.forEach((p) => {
         if (activeActor || !p.isAlive) return;
-        const holding = !p.isBot && Boolean(this.bombHoldingByPlayer.get(p.id));
+        const holding = p.isBot || this.bombHoldingByPlayer.get(p.id);
         if (!holding) return;
 
         if (this.state.bombPhase === 'unplanted' && p.team === 'blue') {
@@ -1284,7 +1527,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       this.state.bombActionPlayerId === activeActor.id && this.state.bombActionType === activeAction
         ? this.state.bombActionProgress
         : 0;
-    const nextProgress = Math.min(1, prevProgress + dt / duration);
+    const nextProgress = advanceBombProgress(prevProgress, dt, duration);
 
     this.state.bombActionPlayerId = activeActor.id;
     this.state.bombActionType = activeAction;
@@ -1387,6 +1630,9 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       }
     }
 
+    if (this.state.phase !== 'playing' || this.state.bombPhase === 'round_end') return;
+    this.stepOrdnance(dt);
+    if (this.state.phase !== 'playing' || this.state.bombPhase === 'round_end') return;
     this.state.players.forEach((p) => {
       if (!p.isAlive) {
         if (mode === 'bomb') return;
@@ -1403,6 +1649,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
   private transitionToEnded(): void {
     if (this.state.phase === 'ended') return;
     this.state.phase = 'ended';
+    this.clearOrdnance();
     this.queueCompletedMatchPersistence();
   }
 
@@ -1523,13 +1770,15 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     p.x = spawn.x;
     p.y = spawn.y;
     p.z = spawn.z;
-    p.rotY = p.team === 'blue' ? 0 : Math.PI;
+    p.rotY = this.state.mode === 'ffa' ? Math.atan2(-p.x, -p.z) : p.team === 'blue' ? 0 : Math.PI;
     p.pitch = 0;
     p.health = 100;
     p.isAlive = true;
     p.respawnTimer = 0;
     p.stance = 'stand';
     this.spawnProtectionUntil.set(p.id, now + 1500);
+    this.botBrains.delete(p.id);
+    if (p.isBot) this.resetArsenal(p);
 
     if (!p.isBot) {
       const queued = this.queuedGunByPlayer.get(p.id);
@@ -1538,6 +1787,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         this.queuedGunByPlayer.delete(p.id);
       }
       p.weaponId = this.resolvePlayerEquippedGun(p);
+      this.resetArsenal(p);
       const c = this.clients.find((cl) => cl.sessionId === p.id);
       c?.send('player_respawn', { x: p.x, y: p.y, z: p.z, rotY: p.rotY });
     }
@@ -1557,13 +1807,15 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       this.botBrains.set(bot.id, brain);
     }
 
+    if (mode === 'bomb' && (this.state.bombActionPlayerId === bot.id || this.state.bombPhase === 'round_end')) return;
+
     // Look for nearest hostile living target within 26m
     let closestTarget: PlayerSchemaType | null = null;
     let closestDist = 26;
     this.state.players.forEach((other) => {
       if (!other.isAlive || !isHostile(mode, bot, other)) return;
       const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-      if (d < closestDist) {
+      if (d < closestDist && !this.smokeBlocks(bot, other) && hasLineOfSight(bot.x, bot.y + 1.35, bot.z, other.x, other.y + 1.25, other.z, mapId)) {
         closestDist = d;
         closestTarget = other;
       }
@@ -1579,12 +1831,17 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       const rightX = Math.cos(bot.rotY);
       const rightZ = -Math.sin(bot.rotY);
       const strafeSpeed = Math.sin(Date.now() * 0.002 + bot.x) * 2.2;
-      bot.x = clamp(bot.x + rightX * strafeSpeed * dt, -27, 27);
-      bot.z = clamp(bot.z + rightZ * strafeSpeed * dt, -27, 27);
+      strafe(mapId, bot, bot.x + rightX * strafeSpeed * dt, bot.z + rightZ * strafeSpeed * dt);
+      brain.route = undefined;
 
       brain.fireCooldownMs -= dt * 1000;
       if (brain.fireCooldownMs <= 0) {
         brain.fireCooldownMs = 420 + Math.random() * 320;
+        const mag = this.magazine(bot);
+        if (mag.reloadRemainingMs > 0) return;
+        if (mag.ammoInMag <= 0) return;
+        mag.ammoInMag--;
+        if (mag.ammoInMag === 0) beginReload(mag);
         const hitRoll = Math.random();
         const hit = hitRoll < 0.36;
         const zone = hitRoll < 0.06 ? 'head' : 'body';
@@ -1626,30 +1883,8 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         const sdx = site.x - bot.x;
         const sdz = site.z - bot.z;
         const sdist = Math.hypot(sdx, sdz);
-        if (sdist <= site.radius * 0.75) {
-          if (!this.state.bombActionPlayerId || this.state.bombActionPlayerId === bot.id) {
-            this.state.bombActionPlayerId = bot.id;
-            this.state.bombActionType = 'plant';
-            this.state.bombActionProgress = Math.min(1, this.state.bombActionProgress + dt / BOMB_PLANT_DURATION_SEC);
-            if (this.state.bombActionProgress >= 1) {
-              this.state.bombPhase = 'planted';
-              this.state.bombSite = site.id;
-              this.state.bombCarrierId = '';
-              this.state.bombX = bot.x;
-              this.state.bombY = site.y;
-              this.state.bombZ = bot.z;
-              this.state.bombDetonateTimer = BOMB_DETONATE_DURATION_SEC;
-              this.state.bombActionPlayerId = '';
-              this.state.bombActionType = '';
-              this.state.bombActionProgress = 0;
-              this.emitSystemChat(`${bot.name} planted the bomb at Site ${site.id}!`);
-            }
-          }
-          return;
-        }
-        bot.rotY = Math.atan2(sdx, sdz);
-        bot.x = clamp(bot.x + (sdx / sdist) * 4.4 * dt, -27.5, 27.5);
-        bot.z = clamp(bot.z + (sdz / sdist) * 4.4 * dt, -27.5, 27.5);
+        if (sdist <= site.radius) return;
+        navigate(mapId, bot, brain, site, 4.4 * dt);
         return;
       }
 
@@ -1657,25 +1892,8 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
         const bdx = this.state.bombX - bot.x;
         const bdz = this.state.bombZ - bot.z;
         const bdist = Math.hypot(bdx, bdz);
-        if (bdist <= BOMB_SITE_RADIUS * 0.75) {
-          if (!this.state.bombActionPlayerId || this.state.bombActionPlayerId === bot.id) {
-            this.state.bombActionPlayerId = bot.id;
-            this.state.bombActionType = 'defuse';
-            this.state.bombActionProgress = Math.min(1, this.state.bombActionProgress + dt / BOMB_DEFUSE_DURATION_SEC);
-            if (this.state.bombActionProgress >= 1) {
-              this.state.bombPhase = 'defused';
-              this.state.bombActionPlayerId = '';
-              this.state.bombActionType = '';
-              this.state.bombActionProgress = 0;
-              this.emitSystemChat(`${bot.name} defused the bomb!`);
-              this.endServerBombRound('red', 'Bomb Defused');
-            }
-          }
-          return;
-        }
-        bot.rotY = Math.atan2(bdx, bdz);
-        bot.x = clamp(bot.x + (bdx / bdist) * 4.4 * dt, -27.5, 27.5);
-        bot.z = clamp(bot.z + (bdz / bdist) * 4.4 * dt, -27.5, 27.5);
+        if (bdist <= BOMB_SITE_RADIUS) return;
+        navigate(mapId, bot, brain, { x: this.state.bombX, z: this.state.bombZ }, 4.4 * dt);
         return;
       }
     }
@@ -1690,10 +1908,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       return;
     }
 
-    const speed = 4.4;
-    bot.rotY = Math.atan2(dx, dz);
-    bot.x = clamp(bot.x + (dx / dist) * speed * dt, -27.5, 27.5);
-    bot.z = clamp(bot.z + (dz / dist) * speed * dt, -27.5, 27.5);
+    navigate(mapId, bot, brain, wp, 4.4 * dt);
   }
 
   private syncBotSlots(): void {
@@ -1769,31 +1984,10 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           ? layout.blueSpawns
           : layout.redSpawns;
 
-    if (mode === 'ffa') {
-      const activeEnemies: PlayerSchemaType[] = [];
-      this.state.players.forEach((p) => {
-        if (p.isAlive && p.id !== forPlayerId) {
-          activeEnemies.push(p);
-        }
-      });
-      if (activeEnemies.length > 0) {
-        let bestSpawn = spawns[0];
-        let bestMinDist = -1;
-        for (const s of spawns) {
-          let minDist = Infinity;
-          for (const e of activeEnemies) {
-            const d = (s.x - e.x) ** 2 + (s.z - e.z) ** 2;
-            if (d < minDist) minDist = d;
-          }
-          if (minDist > bestMinDist) {
-            bestMinDist = minDist;
-            bestSpawn = s;
-          }
-        }
-        return bestSpawn;
-      }
-    }
-
-    return spawns[Math.floor(Math.random() * spawns.length)];
+    const occupied: PlayerSchemaType[] = [];
+    this.state.players.forEach(p => {
+      if (p.isAlive && p.id !== forPlayerId) occupied.push(p);
+    });
+    return chooseSpawn(mapId, spawns, occupied, occupied.filter(p => mode === 'ffa' || p.team !== team));
   }
 }

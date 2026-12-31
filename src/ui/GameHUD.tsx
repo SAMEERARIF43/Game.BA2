@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bomb, Crosshair, MapPin, MessageSquare, Send, X } from 'lucide-react';
+import { ArrowUp, Bomb, Crosshair, MapPin, MessageSquare, Send, X } from 'lucide-react';
 import { getAmmoDisplayState, resolveWeaponIdFromName } from '../game/ammoDisplay';
 import {
   MINIMAP_LAYOUTS,
@@ -10,7 +10,6 @@ import {
 import {
   CrosshairSettingsMap,
   GunId,
-  HudState,
   KNIFE_CHARMS,
   KnifeCharmId,
   TACTICAL_EQUIPMENT,
@@ -18,6 +17,7 @@ import {
   TeamColorsConfig,
   WEAPONS,
 } from '../game/types';
+import { ONLINE_COMBAT, onlineEquipment, type CombatHud } from '../multiplayer/types';
 import { normalizeTacticalEquipmentId } from '../game/loadoutRules';
 import {
   CHAT_FADE_MS,
@@ -40,7 +40,7 @@ import { formatMatchTime, ScoreboardOverlay } from './ScoreboardOverlay';
 import { KillFeedWeaponIcon, WeaponPreview } from './WeaponPreview';
 
 interface GameHUDProps {
-  hud: HudState;
+  hud: CombatHud;
   showFps?: boolean;
   keybindings?: KeybindingsConfig;
   crosshairSettings?: Partial<CrosshairSettingsMap>;
@@ -177,8 +177,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           : 'Sprint';
   const accuracyPct =
     hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
-  const activeTacticalId = normalizeTacticalEquipmentId(hud.tacticalEquipmentId);
-  const queuedTacticalId = normalizeTacticalEquipmentId(
+  const resolveTactical = hud.isMultiplayer ? onlineEquipment : normalizeTacticalEquipmentId;
+  const showStreaks = !hud.isMultiplayer || ONLINE_COMBAT.killstreaks;
+  const uavActive = showStreaks && hud.uavActive;
+  const overdriveActive = showStreaks && hud.overdriveActive;
+  const activeTacticalId = resolveTactical(hud.tacticalEquipmentId);
+  const queuedTacticalId = resolveTactical(
     hud.queuedTacticalEquipmentId ?? activeTacticalId
   );
   const activeTacticalCfg = TACTICAL_EQUIPMENT[activeTacticalId];
@@ -380,7 +384,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* Overdrive Perimeter Surge */}
-      {hud.overdriveActive && hud.isAlive && (
+      {overdriveActive && hud.isAlive && (
         <div
           className="fixed inset-0"
           style={{
@@ -441,9 +445,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {hud.bombSites.map((site) => (
               <div
                 key={site.id}
-                className="absolute -translate-x-1/2 -translate-y-1/2"
+                className="absolute w-max -translate-x-1/2 -translate-y-1/2 whitespace-nowrap"
                 style={{
-                  left: `${site.screenXPct}%`,
+                  left: `clamp(64px, ${site.screenXPct}%, 100% - 64px)`,
                   top: `${site.screenYPct}%`,
                 }}
               >
@@ -454,7 +458,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       : 'border-amber-400/75 bg-slate-950/92 text-amber-200'
                   } ${!site.onScreen ? 'opacity-80 ring-1 ring-white/25' : ''}`}
                 >
-                  <Bomb className="h-3 w-3 shrink-0" />
+                  {site.onScreen ? (
+                    <Bomb className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <ArrowUp
+                      className="h-3 w-3 shrink-0"
+                      style={{ transform: `rotate(${Math.atan2(site.screenXPct - 50, 50 - site.screenYPct)}rad)` }}
+                    />
+                  )}
                   <span>{site.label}</span>
                   <span className="text-white/90">{site.distanceMeters}m</span>
                 </div>
@@ -916,7 +927,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
-        {hud.killstreakBanner && (
+        {showStreaks && hud.killstreakBanner && (
           <div
             className="mt-1 max-w-[min(32rem,calc(100vw-2rem))] border-l-2 border-amber-400 bg-slate-950/94 px-4 py-2 text-center shadow-lg shadow-black/25 animate-fade-in"
             style={{
@@ -1039,10 +1050,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           >
             <div className="flex items-center justify-between border-b border-white/10 px-2 py-0.5 font-mono-tabular text-[9px] font-bold tracking-wider">
               <span
-                className={hud.uavActive ? '' : 'text-slate-300'}
-                style={hud.uavActive ? { color: sideColors.allyHex } : undefined}
+                className={uavActive ? '' : 'text-slate-300'}
+                style={uavActive ? { color: sideColors.allyHex } : undefined}
               >
-                {hud.uavActive ? 'UAV SWEEP' : '2D MINIMAP'}
+                {uavActive ? 'UAV SWEEP' : '2D MINIMAP'}
               </span>
               <span
                 className={mode === 'ffa' ? 'text-amber-300/85' : ''}
@@ -1091,7 +1102,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 })}
 
                 {/* UAV pulse ring centered on local player */}
-                {hud.uavActive && (
+                {uavActive && (
                   <circle
                     cx={playerMapPos.xPct}
                     cy={playerMapPos.yPct}
@@ -1192,7 +1203,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           {/* Operator Session Telemetry */}
-          <div className="flex flex-col gap-1.5">
+          <div className="hidden flex-col gap-1.5 lg:flex">
             <div className="border border-slate-400/20 bg-slate-950/90 px-3 py-1.5 shadow-md shadow-black/25">
               <div className="flex items-center gap-3 text-xs text-slate-300">
                 <div>
@@ -1221,8 +1232,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="border border-slate-400/20 bg-slate-950/90 px-3 py-1 font-mono-tabular text-[11px] text-slate-300 shadow-md shadow-black/25">
               <span className="text-slate-400">LV {hud.rankLevel}</span>{' '}
               <span className="font-semibold text-white">{hud.rankTitle}</span>
-              <span className="mx-1.5 text-slate-600">|</span>
-              <span className="text-amber-400">Streak {hud.currentStreak}</span>
+              {showStreaks && <>
+                <span className="mx-1.5 text-slate-600">|</span>
+                <span className="text-amber-400">Streak {hud.currentStreak}</span>
+              </>}
             </div>
           </div>
         </div>
@@ -1357,13 +1370,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="flex items-baseline justify-between gap-6">
           <span
             className={`font-mono-tabular font-display text-2xl font-bold ${
-              hud.health <= 30 ? 'text-red-400' : hud.overdriveActive ? 'text-amber-300' : 'text-white'
+              hud.health <= 30 ? 'text-red-400' : overdriveActive ? 'text-amber-300' : 'text-white'
             }`}
           >
             {hud.health}
           </span>
           <div className="flex items-center gap-2">
-            {hud.overdriveActive && (
+            {overdriveActive && (
               <span className="font-mono-tabular text-[10px] font-semibold text-amber-300">
                 OVERDRIVE {hud.overdriveRemainingSec}s
               </span>
@@ -1396,7 +1409,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       <div className="absolute bottom-4 right-4 flex flex-col items-end gap-2">
         {/* Killstreak Bar */}
         <div className="flex items-center gap-1.5">
-          {hud.killstreaks.map((ks) => {
+          {showStreaks && hud.killstreaks.map((ks) => {
             const stateClass = ks.active
               ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
               : ks.unlocked
@@ -1620,10 +1633,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   key: `${formatKeyCode(keybindings.sprint)}+${formatKeyCode(keybindings.crouchToggle)}`,
                   label: 'Slide',
                 },
-                {
+                ...(showStreaks ? [{
                   key: `${formatKeyCode(keybindings.streakUav)}/${formatKeyCode(keybindings.streakBarrage)}/${formatKeyCode(keybindings.streakOverdrive)}`,
                   label: 'Streaks',
-                },
+                }] : []),
               ].map((hint) => (
                 <div
                   key={hint.key}

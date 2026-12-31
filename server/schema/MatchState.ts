@@ -20,9 +20,19 @@ export const PlayerSchema = schema({
   health: t.number(),
   kills: t.number(),
   deaths: t.number(),
+  tacticalId: t.string(),
+  tacticalCharges: t.number(),
 });
 
 export type PlayerSchemaType = InstanceType<typeof PlayerSchema>;
+
+export const SmokeSchema = schema({
+  x: t.number(),
+  y: t.number(),
+  z: t.number(),
+  radius: t.number(),
+  remainingSec: t.number(),
+});
 
 export const MatchState = schema({
   roomCode: t.string(),
@@ -62,6 +72,7 @@ export const MatchState = schema({
   mapVoteOptionsCsv: t.string(),
   mapVoteTalliesJson: t.string(),
   players: t.map(PlayerSchema),
+  smokeClouds: t.map(SmokeSchema),
 });
 
 export type MatchStateType = InstanceType<typeof MatchState>;
