@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   Compass,
@@ -50,13 +50,7 @@ import { DEFAULT_KEYBINDINGS, formatKeyCode } from '../settings/keybindings';
 import { toggleFullscreen } from '../utils/fullscreen';
 import { SettingsPanel } from './SettingsPanel';
 import { CareerPanel } from './CareerPanel';
-import {
-  ensurePlayerIdentity,
-  fetchCareerProfile,
-  fetchLeaderboard,
-  type CareerProfile,
-  type LeaderboardEntry,
-} from '../network/statsApi';
+import { useCareer } from '../hooks/useCareer';
 import { loadPlayerIdentity } from '../storage/playerIdentityStorage';
 import { loadProgression } from '../settings/progressionStorage';
 
@@ -107,10 +101,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [showcaseFocus, setShowcaseFocus] = useState<'gun' | 'knife'>('gun');
   const [mapViewMode, setMapViewMode] = useState<MapPreviewMode>('scenic');
   const [hoveredTacticalId, setHoveredTacticalId] = useState<TacticalEquipmentId | null>(null);
-  const [careerProfile, setCareerProfile] = useState<CareerProfile | null>(null);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [careerLoading, setCareerLoading] = useState(false);
-  const [careerFallback, setCareerFallback] = useState(false);
+  const career = useCareer(activeTab === 'career', settings);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -184,45 +175,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const selectedModeMeta = GAME_MODE_META[selectedMode];
   const limit = quickMatchLimit(selectedMode, settings.killLimit);
   const rank = getRankSummary(xp);
-  const [careerNotice, setCareerNotice] = useState<string | undefined>(undefined);
-
-  const refreshCareer = useCallback(async () => {
-    if (careerLoading) return;
-    setCareerLoading(true);
-    setCareerNotice(undefined);
-    let identity = loadPlayerIdentity();
-    if (!identity) {
-      identity = await ensurePlayerIdentity({
-        callsign: settings.callsign,
-        preferredCharacter: settings.selectedCharacterId,
-        preferredTactical: settings.tacticalEquipmentId ?? 'smoke_grenade',
-      });
-    }
-
-    const [profile, leaderboardEntries] = await Promise.all([
-      identity ? fetchCareerProfile(identity.token) : Promise.resolve(null),
-      fetchLeaderboard(25),
-    ]);
-    setCareerProfile(profile);
-    setLeaderboard(Array.isArray(leaderboardEntries) ? leaderboardEntries : []);
-    if (!profile) {
-      setCareerFallback(true);
-      setCareerNotice(
-        identity
-          ? 'Online career data is unavailable. Showing local progression fallback.'
-          : 'Career service unavailable or offline. Showing local progression fallback.'
-      );
-    } else {
-      setCareerFallback(false);
-    }
-    setCareerLoading(false);
-  }, [careerLoading, settings.callsign, settings.selectedCharacterId, settings.tacticalEquipmentId]);
-
-  useEffect(() => {
-    if (activeTab === 'career') {
-      void refreshCareer();
-    }
-  }, [activeTab, refreshCareer]);
 
   const navItems: Array<{ id: MenuTab; label: string; icon: React.ReactNode }> = [
     { id: 'play', label: 'PLAY', icon: <Play className="h-3.5 w-3.5" /> },
@@ -1022,17 +974,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         {activeTab === 'career' && (
           <CareerPanel
             callsign={settings.callsign}
-            profile={careerProfile}
-            leaderboard={leaderboard}
+            profile={career.profile}
+            leaderboard={career.leaderboard}
             localKills={loadProgression().totalKills}
             localWins={loadProgression().matchesWon}
             localMatches={loadProgression().matchesPlayed}
-            loading={careerLoading}
-            fallbackMode={careerFallback || !careerProfile}
-            notice={careerNotice}
-            onRefresh={() => {
-              void refreshCareer();
-            }}
+            loading={career.loading}
+            fallbackMode={!career.profile}
+            notice={career.notice}
+            onRefresh={career.refresh}
             currentPlayerId={loadPlayerIdentity()?.playerId ?? null}
           />
         )}
