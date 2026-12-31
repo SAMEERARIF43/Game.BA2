@@ -439,11 +439,45 @@ export class AudioEngine {
     this.triggerTone(now + 0.02, 140 * p, 45 * p, 0.14, 'sine', 0.45);
   }
 
-  public playDryFire(): void {
+  private lastMechanism = -1;
+  private lastHit = -1;
+
+  private cueTime(hit = false): number | null {
     this.unlock();
-    if (!this.ctx || !this.sfxGain || this.muted || !this.sfxEnabled) return;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sfxGain || this.muted || !this.sfxEnabled) return null;
     const now = this.ctx.currentTime;
-    this.triggerTone(now, 1950, 900, 0.028, 'square', 0.18);
+    if (!Number.isFinite(now) || now < 0 || now - (hit ? this.lastHit : this.lastMechanism) < .03) return null;
+    if (hit) this.lastHit = now;
+    else this.lastMechanism = now;
+    return now;
+  }
+
+  public playDryFire(): void {
+    const now = this.cueTime();
+    if (now === null) return;
+    this.triggerTone(now, 1950, 900, .028, 'square', .15);
+    this.triggerNoiseBurst(now, .019, 2750, 1.8, .19);
+  }
+
+  public playMagRelease(): void {
+    const now = this.cueTime();
+    if (now === null) return;
+    this.triggerTone(now, 880, 325, .038, 'triangle', .23);
+    this.triggerNoiseBurst(now, .065, 2300, 1.45, .23);
+  }
+
+  public playMagSeat(): void {
+    const now = this.cueTime();
+    if (now === null) return;
+    this.triggerTone(now, 245, 88, .065, 'triangle', .36);
+    this.triggerNoiseBurst(now, .04, 1470, 1.8, .39);
+  }
+
+  public playBoltRack(): void {
+    const now = this.cueTime();
+    if (now === null) return;
+    this.triggerNoiseBurst(now, .082, 3050, .86, .42);
+    this.triggerTone(now, 1320, 620, .046, 'triangle', .28);
   }
 
   public playReloadStart(): void {
@@ -463,7 +497,8 @@ export class AudioEngine {
     this.triggerTone(now + 0.035, 1120, 860, 0.03, 'square', 0.14);
   }
 
-  public playReloadComplete(): void {
+  public playReloadComplete(staged = false): void {
+    if (staged) return; // The AK's bolt sounds only at the empty-reload rack milestone.
     this.unlock();
     if (!this.ctx || !this.sfxGain || this.muted || !this.sfxEnabled) return;
     const now = this.ctx.currentTime;
@@ -473,17 +508,16 @@ export class AudioEngine {
   }
 
   public playHitMarker(headshot: boolean): void {
-    this.unlock();
-    if (!this.ctx || !this.sfxGain || this.muted || !this.sfxEnabled) return;
-    const now = this.ctx.currentTime;
+    const now = this.cueTime(true);
+    if (now === null) return;
     const p = this.getPitchVariance(headshot ? 0.02 : 0.03);
     if (headshot) {
       // Crisp metallic headshot ping chime
-      this.triggerTone(now, 1950 * p, 2550 * p, 0.07, 'sine', 0.38);
-      this.triggerTone(now + 0.02, 2750 * p, 3150 * p, 0.085, 'triangle', 0.26);
+      this.triggerTone(now, 1950 * p, 2550 * p, .052, 'sine', .36);
+      this.triggerTone(now + .009, 2750 * p, 3150 * p, .062, 'triangle', .24);
     } else {
       // Tactical body hitmarker thud + tick
-      this.triggerTone(now, 1180 * p, 760 * p, 0.035, 'triangle', 0.24);
+      this.triggerTone(now, 1560 * p, 840 * p, .026, 'triangle', .29);
       this.triggerTone(now, 180 * p, 68 * p, 0.055, 'sine', 0.32);
     }
   }

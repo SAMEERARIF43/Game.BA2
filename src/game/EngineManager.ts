@@ -1095,6 +1095,9 @@ export class EngineManager {
         this.rebuildBombVisuals(this.mapManager.getCurrentDefinition(), true);
       }
       if (mode === 'bomb' && (snapshot.roundNumber ?? 1) !== this.prevMpRoundNumber) {
+        this.weapons.cancelTransientActions();
+        this.weapons.clearTransientEffects();
+        this.weapons.clearDecals();
         this.tacticalEffects.clear();
         this.onlineSmoke.clear();
         this.audio.clearSpatial();

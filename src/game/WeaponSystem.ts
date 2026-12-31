@@ -15,6 +15,8 @@ import {
   UniversalCamera,
   Vector3,
 } from '@babylonjs/core';
+import { AK_LAYER, buildAk } from './AkViewmodel';
+import { ViewmodelAnimator } from './ViewmodelAnimator';
 import type { AmmoUpdate, ReloadIntent } from '../multiplayer/types';
 import { BotManager } from '../bots/BotManager';
 import { TeamId } from '../maps/types';
@@ -58,6 +60,15 @@ const KNIFE_TRAIL_CAPACITY = 6;
 
 type ImpactKind = 'environment' | 'character' | 'knife_env' | 'knife_character';
 
+function validPosition(p: Vector3): boolean {
+  return Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) &&
+    Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) <= 10000;
+}
+
+// Material names come from urbanMap and the other procedural map builders.
+// A textured PBR material's metallic scalar alone does not identify its surface.
+const metalFinish = /metal|steel|urbanTruckBody|urbanCabMat|urbanTrimMat/i;
+
 interface PooledCasingSlot {
   mesh: Mesh;
   active: boolean;
@@ -75,6 +86,7 @@ interface PooledImpactSlot {
   life: number;
   maxLife: number;
   gravity: number;
+  stretch: number;
   baseScale: number;
 }
 
@@ -100,7 +112,6 @@ interface WeaponModelRig {
   root: TransformNode;
   muzzlePoint: TransformNode;
   ejectionPort: TransformNode;
-  boltPart?: Mesh;
   pumpPart?: Mesh;
   chargePart?: Mesh;
   opticPart?: Mesh;
@@ -137,6 +148,7 @@ export class WeaponSystem {
   private knifeWristPivot: TransformNode | null = null;
   private knifeHandMeshes: Mesh[] = [];
   private gunHandMeshes: Mesh[] = [];
+  private akAnimator?: ViewmodelAnimator;
   private charmPivot: TransformNode | null = null;
   private charmRoots = new Map<KnifeCharmId, TransformNode>();
 
@@ -214,7 +226,8 @@ export class WeaponSystem {
   private charmVelZ = 0;
   private viewModelVisible = false;
 
-  private graphicsQuality: GraphicsQuality = 'HIGH';
+  private budget = getVfxQualityBudget('HIGH');
+  private readonly tracerOptions = { thickness: .02, duration: .06, maxLength: 28, startLead: .14 };
   private vfxPoolRoot: TransformNode;
   private tracerPool: PooledTracerRingBuffer;
   private casingPool: PooledCasingSlot[] = [];
@@ -277,6 +290,7 @@ export class WeaponSystem {
   private readonly offsetScratch = new Vector3();
   private readonly endScratch = new Vector3();
   private readonly normalScratch = new Vector3();
+  private readonly impactDirection = new Vector3();
   private readonly muzzleScratch = new Vector3();
   private readonly primaryEndScratch = new Vector3();
   private readonly meleeHitScratch = new Vector3();
@@ -522,12 +536,12 @@ export class WeaponSystem {
   }
 
   public setReloadSpeedMultiplier(mult: number): void {
-    this.reloadSpeedMultiplier = Math.max(0.8, Math.min(2.2, mult));
+    this.reloadSpeedMultiplier = Number.isFinite(mult) ? Math.max(.8, Math.min(2.2, mult)) : 1;
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
-    this.graphicsQuality = quality;
     const budget = getVfxQualityBudget(quality);
+    this.budget = budget;
     this.tracerPool.setMaxActive(budget.maxTracers);
 
     for (let i = budget.maxDecals; i < this.decalPool.length; i++) {
@@ -561,6 +575,14 @@ export class WeaponSystem {
       }
     }
 
+    for (let i = budget.maxImpacts; i < this.impactPool.length; i++) {
+      this.impactPool[i].active = false;
+      this.impactPool[i].mesh.setEnabled(false);
+    }
+    for (let i = budget.maxDustPuffs; i < this.dustPool.length; i++) {
+      this.dustPool[i].active = false;
+      this.dustPool[i].mesh.setEnabled(false);
+    }
     if (!budget.muzzleLightEnabled) {
       this.muzzleLight.intensity = 0;
       this.muzzleLightPeak = 0;
@@ -592,7 +614,7 @@ export class WeaponSystem {
       this.cycleImpulseTimer = 0;
       this.cycleImpulseWeapon = null;
       this.cycleImpulseDuration = 0;
-      this.cycleImpulseDuration = 0;
+      if (this.activeId === 'ak47') this.akAnimator?.reset();
       this.hideKnifeTrail();
     }
   }
@@ -677,12 +699,16 @@ export class WeaponSystem {
     return this.isReloading;
   }
 
+  private reloadDuration(): number {
+    const cfg = this.getActiveConfig();
+    return this.multiplayerMode && cfg.id === 'ak47'
+      ? WEAPON_REGISTRY[cfg.id].reloadTimeMs / 1000
+      : cfg.reloadTimeSec / this.reloadSpeedMultiplier;
+  }
+
   public getReloadProgress(): number {
     if (!this.isReloading) return 0;
-    return Math.min(
-      1,
-      this.reloadElapsed / (this.getActiveConfig().reloadTimeSec / this.reloadSpeedMultiplier)
-    );
+    return Math.min(1, this.reloadElapsed / this.reloadDuration());
   }
 
   public getCrosshairSpreadPx(): number {
@@ -746,14 +772,20 @@ export class WeaponSystem {
     if (!this.multiplayerMode || update.sequence !== this.ammoSequence ||
         update.weaponId !== this.equippedGunId) return;
     const slot = this.slots[update.weaponId];
-    const completed = this.isReloading && update.ammoInMag > slot.ammoInMag;
+    const wasReloading = this.isReloading;
+    const completed = wasReloading && update.ammoInMag > slot.ammoInMag;
     slot.ammoInMag = update.ammoInMag;
     slot.reserveAmmo = update.reserveAmmo;
     this.isReloading = update.reloadRemainingMs > 0 && this.activeId !== 'knife';
-    if (!this.isReloading) {
+    if (this.isReloading && this.activeId === 'ak47') {
+      if (!wasReloading) this.akAnimator?.beginReload(slot.ammoInMag === 0);
+      const elapsed = this.reloadDuration() - update.reloadRemainingMs / 1000;
+      this.reloadElapsed = Math.max(0, elapsed);
+    } else if (!this.isReloading) {
       this.reloadElapsed = 0;
       this.reloadMagClickPlayed = false;
-      if (completed) this.audio.playReloadComplete();
+      if (wasReloading && this.activeId === 'ak47') this.akAnimator?.reset();
+      if (completed) this.audio.playReloadComplete(this.activeId === 'ak47');
     }
   }
 
@@ -764,6 +796,7 @@ export class WeaponSystem {
 
   public cancelTransientActions(): void {
     if (this.isReloading) this.sendReloadIntent('cancel_reload');
+    if (this.activeId === 'ak47') this.akAnimator?.reset();
     this.isReloading = false;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
@@ -793,6 +826,7 @@ export class WeaponSystem {
   public selectWeapon(id: WeaponId, silent = false): void {
     if (this.isReloading) this.sendReloadIntent('cancel_reload');
     const normalizedId = normalizeWeaponId(id, this.equippedGunId);
+    if (this.activeId === 'ak47' || normalizedId === 'ak47') this.akAnimator?.reset();
     const targetEnabled = this.models.get(normalizedId)?.root.isEnabled() ?? false;
     if (normalizedId !== 'knife') {
       const nextGunId = normalizeGunId(normalizedId, this.equippedGunId);
@@ -848,6 +882,9 @@ export class WeaponSystem {
 
     const activeRig = this.models.get(normalizedId);
     if (activeRig) {
+      for (const flash of this.muzzleFlashMeshes) {
+        flash.renderingGroupId = normalizedId === 'ak47' ? AK_LAYER : 1;
+      }
       this.muzzleFlashRoot.parent = activeRig.muzzlePoint;
       this.muzzleFlashRoot.position.setAll(0);
       this.muzzleLight.parent = activeRig.muzzlePoint;
@@ -900,8 +937,9 @@ export class WeaponSystem {
     this.isReloading = true;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
+    if (this.activeId === 'ak47') this.akAnimator?.beginReload(state.ammoInMag === 0);
+    else this.audio.playReloadStart();
     this.sendReloadIntent('player_reload');
-    this.audio.playReloadStart();
   }
 
   public resupplyAll(): void {
@@ -909,6 +947,7 @@ export class WeaponSystem {
       this.slots[id].ammoInMag = WEAPONS[id].magSize;
       this.slots[id].reserveAmmo = WEAPONS[id].reserveMax;
     });
+    if (this.activeId === 'ak47') this.akAnimator?.reset();
     this.isReloading = false;
     this.reloadElapsed = 0;
     this.reloadMagClickPlayed = false;
@@ -981,7 +1020,7 @@ export class WeaponSystem {
   }
 
   public update(dt: number): void {
-    const clampedDt = Math.min(dt, 0.05);
+    const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, .05)) : 0;
 
     // Only a held trigger can carry the fraction of the frame past a shot deadline.
     const remaining = this.gunFireCooldown - clampedDt;
@@ -1038,12 +1077,15 @@ export class WeaponSystem {
     if (this.isReloading && this.viewModelVisible && this.activeId !== 'knife') {
       this.reloadElapsed += clampedDt;
       const cfg = this.getActiveConfig();
-      const effectiveReloadTime = cfg.reloadTimeSec / this.reloadSpeedMultiplier;
-      if (!this.reloadMagClickPlayed && this.reloadElapsed >= effectiveReloadTime * 0.52) {
+      const effectiveReloadTime = this.reloadDuration();
+      if (cfg.id === 'ak47') {
+        this.akAnimator?.cues(this.getReloadProgress(), this.audio);
+      } else if (!this.reloadMagClickPlayed && this.reloadElapsed >= effectiveReloadTime * 0.52) {
         this.reloadMagClickPlayed = true;
         this.audio.playReloadMagIn();
       }
-      if (!this.multiplayerMode && this.reloadElapsed >= effectiveReloadTime) {
+      const elapsed = cfg.id === 'ak47' ? this.reloadElapsed + 1e-9 : this.reloadElapsed;
+      if (!this.multiplayerMode && elapsed >= effectiveReloadTime) {
         const state = this.slots[this.equippedGunId];
         const needed = cfg.magSize - state.ammoInMag;
         const transfer = Math.min(needed, state.reserveAmmo);
@@ -1052,7 +1094,7 @@ export class WeaponSystem {
         this.isReloading = false;
         this.reloadElapsed = 0;
         this.reloadMagClickPlayed = false;
-        this.audio.playReloadComplete();
+        this.audio.playReloadComplete(cfg.id === 'ak47');
       }
     }
 
@@ -1157,15 +1199,19 @@ export class WeaponSystem {
     const adsBlend = this.player.getAdsBlend();
     const vmKickScale = computeAdsAttenuatedScale(adsBlend, feel.adsAttenuation);
 
-    this.kickBackZ = Math.min(0.17, this.kickBackZ + feel.kickBack * vmKickScale);
-    this.kickRotX = Math.min(0.28, this.kickRotX + feel.kickRotX * vmKickScale);
+    if (cfg.id === 'ak47') {
+      this.akAnimator?.fire();
+    } else {
+      this.kickBackZ = Math.min(0.17, this.kickBackZ + feel.kickBack * vmKickScale);
+      this.kickRotX = Math.min(0.28, this.kickRotX + feel.kickRotX * vmKickScale);
+    }
 
     if (cfg.id === 'smg') {
       this.smgJitterDir = -this.smgJitterDir;
       const jitterSign = Math.random() > 0.2 ? this.smgJitterDir : -this.smgJitterDir;
       this.kickYaw = Math.max(-0.08, Math.min(0.08, this.kickYaw + jitterSign * feel.kickYaw * (0.7 + Math.random() * 0.6) * vmKickScale));
       this.kickRoll = Math.max(-0.09, Math.min(0.09, this.kickRoll + jitterSign * feel.kickRoll * vmKickScale));
-    } else {
+    } else if (cfg.id !== 'ak47') {
       const yawJitter = (Math.random() * 2 - 1) * feel.kickYaw * vmKickScale;
       const rollDir = cfg.id === 'shotgun' ? -1 : Math.random() > 0.5 ? 1 : -1;
       this.kickYaw = Math.max(-0.08, Math.min(0.08, this.kickYaw + yawJitter));
@@ -1184,8 +1230,8 @@ export class WeaponSystem {
       this.cycleImpulseTimer = feel.boltCyclePulseAtSec;
       this.cycleImpulseWeapon = cfg.id;
       this.cycleImpulseDuration = feel.boltCyclePulseAtSec;
-    } else if (cfg.id === 'ak47' || cfg.id === 'smg') {
-      this.cycleImpulseTimer = cfg.id === 'ak47' ? 0.12 : 0.08;
+    } else if (cfg.id === 'smg') {
+      this.cycleImpulseTimer = 0.08;
       this.cycleImpulseWeapon = cfg.id;
       this.cycleImpulseDuration = this.cycleImpulseTimer;
     }
@@ -1455,7 +1501,8 @@ export class WeaponSystem {
             isTargetHit ? 'character' : 'environment',
             this.normalScratch,
             hitZone === 'head',
-            pelletCount > 1 && p % 2 === 1
+            pelletCount > 1 && p % 2 === 1,
+            pick.pickedMesh.material?.name
           );
           if (!meta?.isRemotePlayer && (pelletCount === 1 || p % 2 === 0)) {
             this.spawnBulletDecal(pick.pickedPoint, this.normalScratch);
@@ -1531,7 +1578,8 @@ export class WeaponSystem {
         'environment',
         this.normalScratch,
         false,
-        pelletCount > 1 && p % 2 === 1
+        pelletCount > 1 && p % 2 === 1,
+        pick.pickedMesh.material?.name
       );
       if (!meta?.isBot && (pelletCount === 1 || p % 2 === 0)) {
         this.spawnBulletDecal(pick.pickedPoint, this.normalScratch);
@@ -1601,12 +1649,13 @@ export class WeaponSystem {
   }
 
   private triggerMuzzleFlash(suppressed: boolean, feelScale = 1.0): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+    const budget = this.budget;
     this.muzzleFlashMaxTimer = suppressed ? 0.026 : 0.045;
     this.muzzleFlashTimer = this.muzzleFlashMaxTimer;
     this.muzzleFlashRoot.rotation.z = Math.random() * Math.PI * 2;
     this.muzzleFlashBaseScale =
-      (suppressed ? 0.42 : 0.86 + Math.random() * 0.42) * feelScale;
+      (suppressed ? 0.42 : 0.86 + Math.random() * 0.42) * feelScale *
+      (this.activeId === 'ak47' ? (this.player.getIsAds() ? .72 : 1.18) : 1);
     this.muzzleFlashRoot.scaling.set(
       this.muzzleFlashBaseScale * (0.9 + Math.random() * 0.24),
       this.muzzleFlashBaseScale * (0.9 + Math.random() * 0.24),
@@ -1629,7 +1678,7 @@ export class WeaponSystem {
     weaponId: WeaponId,
     feel = getWeaponFeelProfile(weaponId)
   ): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+    const budget = this.budget;
     if (!budget.casingsEnabled || feel.casingKind === 'none') return;
     if (feel.casingDelaySec > 0) {
       this.pendingCasingTimer = feel.casingDelaySec;
@@ -1640,7 +1689,7 @@ export class WeaponSystem {
   }
 
   private ejectCasingForWeapon(weaponId: WeaponId): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+    const budget = this.budget;
     if (!budget.casingsEnabled || budget.maxCasings <= 0) return;
     const feel = getWeaponFeelProfile(weaponId);
     const kind: CasingKind = feel.casingKind;
@@ -1709,28 +1758,27 @@ export class WeaponSystem {
     thickness = 0.02,
     duration = 0.06
   ): void {
-    this.tracerPool.spawn(
-      start,
-      end,
-      suppressed ? this.tracerSuppMaterial : this.tracerMaterial,
-      {
-        thickness,
-        duration,
-        maxLength: 28,
-        startLead: 0.14,
-      }
-    );
+    if (!validPosition(start) || !validPosition(end)) return;
+    this.tracerOptions.thickness = thickness;
+    this.tracerOptions.duration = duration;
+    this.tracerOptions.startLead = this.activeId === 'ak47' ? .045 : .14;
+    this.tracerPool.spawn(start, end,
+      suppressed ? this.tracerSuppMaterial : this.tracerMaterial, this.tracerOptions);
   }
 
   private spawnImpact(
     point: Vector3,
     kind: ImpactKind,
-    normal: Vector3,
+    direction: Vector3,
     isHeadshot = false,
-    reduced = false
+    reduced = false,
+    materialName = ''
   ): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+    if (!validPosition(point) || !validPosition(direction) || direction.lengthSquared() < 1e-10) return;
+    const normal = this.impactDirection.copyFrom(direction).normalize();
+    const budget = this.budget;
     const isTarget = kind === 'character' || kind === 'knife_character';
+    const metal = !isTarget && (kind === 'knife_env' || metalFinish.test(materialName));
     let sparkCount = isTarget ? budget.targetBurstCount : budget.envSparkCount;
     if (reduced) {
       sparkCount = Math.max(1, Math.ceil(sparkCount * 0.5));
@@ -1742,49 +1790,34 @@ export class WeaponSystem {
         const slot = this.impactPool[this.impactCursor % impactCap];
         this.impactCursor = (this.impactCursor + 1) % impactCap;
 
+        const flash = i === 0;
+        const speed = flash ? .16 : (metal ? 5.8 : isTarget ? 1.65 : 2.35) * (.6 + Math.random() * .6);
         slot.mesh.position.copyFrom(point);
-        if (kind === 'character' || kind === 'knife_character') {
-          slot.mesh.material = isHeadshot ? this.impactMatHeadshot : this.impactMatTarget;
-          slot.baseScale = isHeadshot ? 1.35 : 1.15;
-          slot.maxLife = 0.18;
-          slot.gravity = 7.5;
-          slot.vel.set(
-            normal.x * (1.4 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4,
-            normal.y * (1.4 + Math.random() * 1.8) + Math.random() * 1.8,
-            normal.z * (1.4 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4
-          );
-        } else if (kind === 'knife_env') {
-          slot.mesh.material = i % 2 === 0 ? this.impactMatKnifeClang : this.impactMatSparkB;
-          slot.baseScale = 1.05;
-          slot.maxLife = 0.19;
-          slot.gravity = 11.0;
-          slot.vel.set(
-            normal.x * (2.4 + Math.random() * 2.6) + (Math.random() - 0.5) * 3.8,
-            normal.y * (2.2 + Math.random() * 2.4) + Math.random() * 2.4,
-            normal.z * (2.4 + Math.random() * 2.6) + (Math.random() - 0.5) * 3.8
-          );
-        } else {
-          slot.mesh.material = i % 2 === 0 ? this.impactMatSparkA : this.impactMatSparkB;
-          slot.baseScale = 0.95;
-          slot.maxLife = 0.16;
-          slot.gravity = 11.5;
-          slot.vel.set(
-            normal.x * (2.0 + Math.random() * 2.5) + (Math.random() - 0.5) * 3.4,
-            normal.y * (2.0 + Math.random() * 2.5) + Math.random() * 2.4,
-            normal.z * (2.0 + Math.random() * 2.5) + (Math.random() - 0.5) * 3.4
-          );
-        }
-
+        slot.mesh.position.addInPlaceFromFloats(normal.x * .012, normal.y * .012, normal.z * .012);
+        slot.mesh.material = isTarget
+          ? (isHeadshot ? this.impactMatHeadshot : this.impactMatTarget)
+          : kind === 'knife_env' ? this.impactMatKnifeClang
+          : metal && i % 2 === 0 ? this.impactMatSparkB : this.impactMatSparkA;
+        slot.baseScale = flash ? (metal || isHeadshot ? 2.15 : 1.55) : isTarget ? .94 : .59;
+        slot.stretch = metal && !flash ? 3.6 : 1;
+        slot.maxLife = flash ? .078 : metal ? .205 : .14;
+        slot.gravity = flash ? 0 : metal ? 12 : 7;
+        // Tangential jitter preserves the outward component even on sloping cover.
+        slot.vel.set(Math.random() - .5, Math.random() - .5, Math.random() - .5);
+        const outward = 1 - Vector3.Dot(slot.vel, normal);
+        slot.vel.addInPlaceFromFloats(normal.x * outward, normal.y * outward, normal.z * outward);
+        slot.vel.scaleInPlace(speed);
         slot.life = slot.maxLife;
         slot.active = true;
-        slot.mesh.scaling.setAll(slot.baseScale);
-        slot.mesh.rotation.z = Math.random() * Math.PI * 2;
+        slot.mesh.scaling.set(slot.baseScale, slot.baseScale * slot.stretch, 1);
+        slot.mesh.rotation.z = Math.atan2(-Vector3.Dot(slot.vel, this.rightScratch),
+          Vector3.Dot(slot.vel, this.upScratch));
         slot.mesh.visibility = 1.0;
         slot.mesh.setEnabled(true);
       }
     }
 
-    if (!isTarget && !reduced && budget.dustPuffCount > 0 && budget.maxDustPuffs > 0) {
+    if (!metal && !isTarget && !reduced && budget.dustPuffCount > 0 && budget.maxDustPuffs > 0) {
       const dustCap = Math.min(this.dustPool.length, budget.maxDustPuffs);
       for (let d = 0; d < budget.dustPuffCount; d++) {
         const puff = this.dustPool[this.dustCursor % dustCap];
@@ -1797,11 +1830,10 @@ export class WeaponSystem {
         );
         puff.vel.set(
           normal.x * (0.45 + Math.random() * 0.45) + (Math.random() - 0.5) * 0.4,
-          0.35 + Math.random() * 0.45,
+          normal.y * .68 + .18 + Math.random() * .24,
           normal.z * (0.45 + Math.random() * 0.45) + (Math.random() - 0.5) * 0.4
         );
-        puff.life = 0.28;
-        puff.maxLife = 0.28;
+        puff.life = puff.maxLife = .34 + d * .09;
         puff.active = true;
         puff.mesh.scaling.setAll(0.65);
         puff.mesh.rotation.z = Math.random() * Math.PI * 2;
@@ -1811,8 +1843,10 @@ export class WeaponSystem {
     }
   }
 
-  private spawnBulletDecal(point: Vector3, normal: Vector3): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+  private spawnBulletDecal(point: Vector3, direction: Vector3): void {
+    if (!validPosition(point) || !validPosition(direction) || direction.lengthSquared() < 1e-10) return;
+    const normal = this.impactDirection.copyFrom(direction).normalize();
+    const budget = this.budget;
     const decalCap = Math.min(this.decalPool.length, budget.maxDecals);
     if (decalCap <= 0) return;
 
@@ -1879,7 +1913,8 @@ export class WeaponSystem {
         imp.mesh.position.z += imp.vel.z * dt;
         imp.vel.y -= imp.gravity * dt;
         const ratio = imp.life / imp.maxLife;
-        imp.mesh.scaling.setAll(imp.baseScale * (0.3 + ratio * 0.85));
+        const size = imp.baseScale * (.3 + ratio * .85);
+        imp.mesh.scaling.set(size, size * imp.stretch, 1);
         imp.mesh.visibility = ratio;
       }
     }
@@ -1919,7 +1954,7 @@ export class WeaponSystem {
   }
 
   private updateKnifeTrail(): void {
-    const budget = getVfxQualityBudget(this.graphicsQuality);
+    const budget = this.budget;
     const activeSegs = Math.min(this.knifeTrailMeshes.length, budget.knifeTrailSegments);
     if (!this.viewModelVisible || this.slashTimer <= 0 || activeSegs <= 0) {
       this.hideKnifeTrail();
@@ -1980,6 +2015,12 @@ export class WeaponSystem {
     this.vmFillLight.setEnabled(this.viewModelVisible && !fullyScoped);
     this.vmRimLight.setEnabled(this.viewModelVisible && !fullyScoped);
 
+    if (this.activeId === 'ak47' && this.akAnimator) {
+      this.equipDrop *= Math.exp(-14 * dt);
+      this.akAnimator.update(dt, this.player, this.getReloadProgress(), this.equipDrop);
+      return;
+    }
+
     const speed = this.player.getHorizontalSpeed();
     this.player.getLocalMoveAxes(this.moveAxes);
     const axes = this.moveAxes;
@@ -2027,15 +2068,12 @@ export class WeaponSystem {
         ? 1 - (this.cycleImpulseTimer / this.cycleImpulseDuration)
         : 1;
       const cycle = Math.sin(Math.max(0, Math.min(1, progress)) * Math.PI);
-      if (this.activeId === 'ak47' && rig.boltPart) {
-        rig.boltPart.position.z = 0.03 - cycle * 0.028;
-      } else if (this.activeId === 'smg' && rig.chargePart) {
+      if (this.activeId === 'smg' && rig.chargePart) {
         rig.chargePart.position.z = 0.09 - cycle * 0.026;
       } else if (this.activeId === 'shotgun' && rig.pumpPart) {
         rig.pumpPart.position.z = 0.25 - cycle * 0.052;
       }
     } else {
-      if (rig.boltPart) rig.boltPart.position.z = 0.03;
       if (rig.chargePart) rig.chargePart.position.z = 0.09;
       if (rig.pumpPart) rig.pumpPart.position.z = 0.25;
     }
@@ -2207,6 +2245,7 @@ export class WeaponSystem {
         life: 0,
         maxLife: 0.16,
         gravity: 11.5,
+        stretch: 1,
         baseScale: 1.0,
       });
     }
@@ -2572,95 +2611,18 @@ export class WeaponSystem {
       });
     }
 
-    // 2. AK-47 Heavy Rifle + Stamped Ribbed Dust Cover + Top-Rail Red Dot Reflex Sight
-    {
-      const root = new TransformNode('vm_ak47', this.scene);
-      root.parent = this.weaponPivot;
-
-      this.addPart(root, 'ak_recv', { width: 0.046, height: 0.066, depth: 0.24 }, new Vector3(0, 0, 0), gunmetal);
-      this.addPart(root, 'ak_dust_cover', { width: 0.042, height: 0.024, depth: 0.21 }, new Vector3(0, 0.038, -0.01), steelSilver);
-      for (let i = 0; i < 4; i++) {
-        this.addPart(
-          root,
-          `ak_cover_rib_${i}`,
-          { width: 0.044, height: 0.004, depth: 0.01 },
-          new Vector3(0, 0.051, -0.08 + i * 0.038),
-          gunmetal
-        );
-      }
-      const akBoltHandle = this.addPart(root, 'ak_bolt_handle', { width: 0.024, height: 0.01, depth: 0.028 }, new Vector3(0.03, 0.018, 0.03), steelSilver);
-      this.addCylinder(root, 'ak_bolt_knob', 0.014, 0.013, new Vector3(0.041, 0.018, 0.03), 0, gunmetal);
-      this.addPart(root, 'ak_trig_guard', { width: 0.012, height: 0.024, depth: 0.044 }, new Vector3(0, -0.04, -0.04), gunmetal);
-      // Iconic walnut handguard & full stock
-      this.addPart(root, 'ak_handguard_l', { width: 0.042, height: 0.038, depth: 0.17 }, new Vector3(0, -0.004, 0.2), walnut);
-      this.addPart(root, 'ak_handguard_u', { width: 0.036, height: 0.026, depth: 0.15 }, new Vector3(0, 0.025, 0.19), walnut);
-      this.addPart(root, 'ak_hg_ferrule', { width: 0.044, height: 0.04, depth: 0.018 }, new Vector3(0, 0.008, 0.282), gunmetal);
-      this.addPart(root, 'ak_stock', { width: 0.04, height: 0.092, depth: 0.23 }, new Vector3(0, -0.022, -0.22), walnut, new Vector3(0.09, 0, 0));
-      this.addPart(root, 'ak_buttplate', { width: 0.041, height: 0.095, depth: 0.012 }, new Vector3(0, -0.03, -0.338), gunmetal, new Vector3(0.09, 0, 0));
-      this.addPart(root, 'ak_grip', { width: 0.03, height: 0.105, depth: 0.042 }, new Vector3(0, -0.078, -0.075), polymer, new Vector3(-0.34, 0, 0));
-      // Curved banana magazine (two angled segments + spine + baseplate)
-      this.addPart(root, 'ak_mag_top', { width: 0.03, height: 0.085, depth: 0.062 }, new Vector3(0, -0.07, 0.065), coyote, new Vector3(0.14, 0, 0));
-      this.addPart(root, 'ak_mag_bot', { width: 0.029, height: 0.09, depth: 0.06 }, new Vector3(0, -0.145, 0.09), coyote, new Vector3(0.42, 0, 0));
-      this.addPart(root, 'ak_mag_plate', { width: 0.032, height: 0.008, depth: 0.064 }, new Vector3(0, -0.184, 0.108), gunmetal, new Vector3(0.42, 0, 0));
-      // Gas tube, cleaning rod, barrel, front sight post & slant brake
-      this.addCylinder(root, 'ak_gas_tube', 0.16, 0.018, new Vector3(0, 0.028, 0.24), Math.PI / 2, gunmetal);
-      this.addCylinder(root, 'ak_barrel', 0.34, 0.021, new Vector3(0, 0.008, 0.38), Math.PI / 2, steelSilver);
-      this.addCylinder(root, 'ak_clean_rod', 0.24, 0.006, new Vector3(0, -0.008, 0.39), Math.PI / 2, steelSilver);
-      this.addPart(root, 'ak_fsb', { width: 0.014, height: 0.036, depth: 0.022 }, new Vector3(0, 0.023, 0.48), gunmetal);
-      this.addCylinder(root, 'ak_brake', 0.048, 0.027, new Vector3(0, 0.008, 0.56), Math.PI / 2, gunmetal);
-      this.addPart(root, 'ak_sight_f_pin', { width: 0.003, height: 0.011, depth: 0.004 }, new Vector3(0, 0.045, 0.48), gunmetal);
-
-      // Dovetail side mount + Picatinny top rail
-      this.addPart(root, 'ak_side_mount', { width: 0.008, height: 0.042, depth: 0.095 }, new Vector3(-0.025, 0.024, 0.0), gunmetal);
-      this.addPart(root, 'ak_mount_arm', { width: 0.026, height: 0.009, depth: 0.085 }, new Vector3(-0.013, 0.048, 0.0), gunmetal);
-      this.addPart(root, 'ak_top_rail', { width: 0.024, height: 0.008, depth: 0.14 }, new Vector3(0, 0.054, 0.01), steelSilver);
-      for (let i = 0; i < 6; i++) {
-        this.addPart(
-          root,
-          `ak_rail_slot_${i}`,
-          { width: 0.026, height: 0.003, depth: 0.008 },
-          new Vector3(0, 0.059, -0.046 + i * 0.022),
-          gunmetal
-        );
-      }
-
-      // Red Dot Reflex Sight mounted optically at (0, 0.080, 0.02)
-      this.addPart(root, 'ak_rds_base', { width: 0.034, height: 0.01, depth: 0.052 }, new Vector3(0, 0.063, 0.02), carbonFiber);
-      this.addPart(root, 'ak_rds_clamp', { width: 0.008, height: 0.01, depth: 0.016 }, new Vector3(-0.019, 0.063, 0.02), steelSilver);
-      this.addPart(root, 'ak_rds_hood_l', { width: 0.005, height: 0.028, depth: 0.038 }, new Vector3(-0.0145, 0.081, 0.02), gunmetal);
-      this.addPart(root, 'ak_rds_hood_r', { width: 0.005, height: 0.028, depth: 0.038 }, new Vector3(0.0145, 0.081, 0.02), gunmetal);
-      this.addPart(root, 'ak_rds_hood_top', { width: 0.034, height: 0.005, depth: 0.038 }, new Vector3(0, 0.095, 0.02), gunmetal);
-      this.addCylinder(root, 'ak_rds_turret_top', 0.005, 0.009, new Vector3(0, 0.099, 0.02), 0, this.brassMaterial);
-      this.addCylinder(root, 'ak_rds_turret_side', 0.005, 0.009, new Vector3(0.018, 0.08, 0.02), Math.PI / 2, this.brassMaterial);
-      this.addPart(root, 'ak_rds_emitter', { width: 0.008, height: 0.005, depth: 0.012 }, new Vector3(0, 0.068, 0.005), polymer);
-      this.addPart(root, 'ak_rds_glass', { width: 0.024, height: 0.022, depth: 0.0025 }, new Vector3(0, 0.08, 0.026), holoGlass);
-
-      const akRedDot = MeshBuilder.CreateSphere('ak_red_dot_reticle', { diameter: 0.0032 }, this.scene);
-      akRedDot.position = new Vector3(0, 0.08, 0.022);
-      akRedDot.parent = root;
-      akRedDot.material = reticleRed;
-      akRedDot.isPickable = false;
-      akRedDot.checkCollisions = false;
-      akRedDot.renderingGroupId = 1;
-
-      const ejectionPort = new TransformNode('ak_eject', this.scene);
-      ejectionPort.parent = root;
-      ejectionPort.position = new Vector3(0.036, 0.02, 0.03);
-
-      const muzzlePoint = new TransformNode('ak_muzzle', this.scene);
-      muzzlePoint.parent = root;
-      muzzlePoint.position = new Vector3(0, 0.008, 0.59);
-
-      this.models.set('ak47', {
-        root,
-        muzzlePoint,
-        ejectionPort,
-        hipPos: new Vector3(0.21, -0.19, 0.42),
-        adsPos: new Vector3(0, -0.08, 0.28),
-        adsRot: Vector3.Zero(),
-        boltPart: akBoltHandle,
-      });
-    }
+    const bluedSteel = this.createWeaponFinish('akBluedSteel', 'brushedMetal', {
+      baseHex: '#586373', accentHex: '#2a3441', metallicOverride: .64,
+      roughnessScale: .87, bumpLevel: .32, environmentIntensity: 1.45,
+    });
+    const ak = buildAk(this.scene, this.weaponPivot, {
+      steel: bluedSteel, bright: steelSilver, rubber: polymer, wood: walnut, fabric: coyote,
+      brass: this.brassMaterial, lens: holoGlass, dot: reticleRed,
+    });
+    this.akAnimator = new ViewmodelAnimator(ak, this.weaponPivot);
+    this.gunHandMeshes = [ak.firing, ak.support, ak.leftArm, ak.rightArm]
+      .flatMap(node => node.getChildMeshes().filter((mesh): mesh is Mesh => mesh instanceof Mesh));
+    this.models.set('ak47', ak);
 
     // 3. Vector-9 SMG (Carbon Shroud, Tactical Foregrip & Suppressor Collar)
     {
@@ -3198,7 +3160,7 @@ export class WeaponSystem {
     return {
       totalHandMeshes: this.gunHandMeshes.length + this.knifeHandMeshes.length,
       allGunsHaveHands: true,
-      ak47HasHands: true,
+      ak47HasHands: this.gunHandMeshes.length > 0,
       shotgunHasHands: true,
       smgHasHands: true,
       sniperHasHands: true,
@@ -3249,6 +3211,7 @@ export class WeaponSystem {
     this.knifeWristPivot = null;
     this.knifeHandMeshes = [];
     this.gunHandMeshes = [];
+    this.akAnimator = undefined;
     this.models.forEach((rig) => rig.root.dispose());
     this.models.clear();
     for (const m of this.muzzleFlashMeshes) m.dispose();
