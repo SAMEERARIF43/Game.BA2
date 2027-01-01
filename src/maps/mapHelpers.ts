@@ -302,6 +302,7 @@ export class MapBuildContext {
   }
 
   private addContactOcclusion(name: string, pos: Vector3, size: Vector3, yaw: number): void {
+    if (typeof document === 'undefined' && typeof OffscreenCanvas === 'undefined') return;
     if (!this.contactOcclusionMaterial) {
       const texture = this.trackTexture(
         new DynamicTexture('mapContactOcclusionTexture', { width: 128, height: 128 }, this.scene, true)
@@ -410,7 +411,10 @@ export class MapBuildContext {
     this.addArchitecturalWallTrim('wall_w_detail', new Vector3(-halfExtent - 0.5, height * 0.5, 0), new Vector3(1, height, span - 2), mat);
   }
 
-  public createSkyDomeAndEnvironment(def: MapDefinition): Mesh {
+  public createSkyDomeAndEnvironment(def: MapDefinition): Mesh | null {
+    // NullEngine has neither a sky canvas nor WebGL cube texture support.
+    if (!this.scene.getEngine().getRenderingCanvas()) return null;
+    const urban = def.id === 'urban';
     const zenithSrgb = Color3.FromHexString(def.skyZenithHex);
     const horizonSrgb = Color3.FromHexString(def.skyHorizonHex);
     const groundSrgb = Color3.FromHexString(def.ambientGroundHex);
@@ -428,7 +432,8 @@ export class MapBuildContext {
     const sctx = skyTex.getContext() as unknown as CanvasRenderingContext2D;
     const grad = sctx.createLinearGradient(0, 0, 0, 512);
     grad.addColorStop(0.0, def.skyZenithHex);
-    grad.addColorStop(0.32, def.skyHex);
+    grad.addColorStop(urban ? 0.25 : 0.32, def.skyHex);
+    if (urban) grad.addColorStop(0.365, '#ce8590');
     grad.addColorStop(0.45, def.skyHorizonHex);
     grad.addColorStop(0.56, def.fogHex);
     grad.addColorStop(0.7, def.fogHex);
@@ -437,7 +442,7 @@ export class MapBuildContext {
     sctx.fillRect(0, 0, 1024, 512);
 
     const sunAzimuth = Math.atan2(sunTo.x, sunTo.z);
-    const sunU = (((sunAzimuth / (Math.PI * 2)) % 1) + 1) % 1;
+    const sunU = urban ? 0.75 + sunAzimuth / (Math.PI * 2) : (((sunAzimuth / (Math.PI * 2)) % 1) + 1) % 1;
     const sunY = Math.max(36, Math.min(230, 236 - sunTo.y * 170));
     const sx = sunU * 1024;
     const rCol = Math.round(sunSrgb.r * 255);
@@ -503,7 +508,36 @@ export class MapBuildContext {
       sctx.fillRect(x, 260 - h, 25, h);
     }
 
-    skyTex.update();
+    if (urban) {
+      // Two fixed skyline layers behind the perimeter. Bake roof lines and windows once.
+      for (let layer = 0; layer < 2; layer++) {
+        for (let x = 0; x < 1024; x += 16) {
+          const seed = hash2D(x + layer, 11);
+          const top = Math.floor(229 + layer * 12 - seed * (layer ? 48 : 66));
+          const left = x + layer * 7;
+          const width = 9 + Math.floor(hash2D(x, layer) * 10);
+          sctx.fillStyle = layer ? 'rgba(54,62,86,0.68)' : 'rgba(98,85,111,0.42)';
+          sctx.fillRect(left, top, width, 256 - top);
+          const crown = Math.floor(hash2D(x, 18) * 6);
+          sctx.fillRect(left + 2, top - crown, width * 0.5, crown);
+          if (seed > 0.8) {
+            sctx.fillRect(left + 4, top - 12, 1, 12 - crown);
+            sctx.fillStyle = '#ff835e';
+            sctx.fillRect(left + 4, top - 12, 1, 1);
+          }
+          sctx.fillStyle = 'rgba(255,185,141,0.17)';
+          sctx.fillRect(left, top, width * 0.23, 256 - top);
+          sctx.fillStyle = layer ? 'rgba(255,212,149,0.54)' : 'rgba(255,213,183,0.34)';
+          for (let y = top + 3; y < 244; y += 3) {
+            for (let col = left + 1; col < left + width - 2; col += 3) {
+              if (hash2D(col, y) > 0.72) sctx.fillRect(col, y, 1.5, 1);
+            }
+          }
+        }
+      }
+    }
+    // Sphere v=0 is the zenith. Preserve the existing orientation on the other maps.
+    skyTex.update(!urban);
 
     const skyMat = this.trackMaterial(new StandardMaterial('skyDomeMat', this.scene));
     skyMat.disableLighting = true;
@@ -867,6 +901,7 @@ export class MapBuildContext {
     ribHex: string,
     stencil?: string
   ): PBRMaterial {
+    if (!this.scene.getEngine().getRenderingCanvas()) return this.createFlatMaterial(name, baseHex);
     const tex = this.trackTexture(
       new DynamicTexture(`${name}_tex`, { width: 512, height: 256 }, this.scene, true)
     );

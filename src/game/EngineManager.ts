@@ -2319,6 +2319,7 @@ export class EngineManager {
     this.updateArcadeEffects(dt);
 
     if (this.matchManager.consumePendingRoundReset()) {
+      this.tacticalEffects.clearSmoke();
       const def = this.mapManager.getCurrentDefinition();
       const side = this.matchManager.getLocalTeam();
       const spawn = (side === 'blue' ? def.blueSpawns : def.redSpawns)[0];

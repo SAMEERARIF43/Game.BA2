@@ -2,6 +2,7 @@ import { Material, MeshBuilder, Vector3 } from '@babylonjs/core';
 import { MAP_CATALOG_REGISTRY } from './mapCatalog';
 import { hydrateMapDefinition, MapBuildContext } from './mapHelpers';
 import { MapDefinition } from './types';
+import { buildUrbanLandmarks } from './urbanLandmarks';
 
 export const URBAN_MAP_DEF: MapDefinition = hydrateMapDefinition(MAP_CATALOG_REGISTRY.urban);
 
@@ -10,30 +11,30 @@ export const urbanMap = URBAN_MAP_DEF;
 export function buildUrbanMap(ctx: MapBuildContext): void {
   const streetMat = ctx.createProceduralMaterial('urbanStreetMat', 'asphalt', {
     size: 256,
-    baseHex: '#272c34',
-    accentHex: '#15181d',
-    uScale: 10,
-    vScale: 10,
-    bumpLevel: 0.9,
+    baseHex: '#363d46',
+    accentHex: '#262b32',
+    uScale: 8,
+    vScale: 8,
+    bumpLevel: 0.52,
   });
   const laneYellowMat = ctx.createFlatMaterial('urbanLaneYellow', '#c7971a', 0.08, 0.72);
   const crosswalkMat = ctx.createFlatMaterial('urbanCrosswalk', '#cbd5e1', 0.04, 0.76);
 
   const concreteWall = ctx.createProceduralMaterial('urbanConcrete', 'concrete', {
     size: 128,
-    baseHex: '#565e69',
-    accentHex: '#353b44',
+    baseHex: '#636b75',
+    accentHex: '#48515b',
     uScale: 3,
     vScale: 2,
-    bumpLevel: 0.85,
+    bumpLevel: 0.52,
   });
   const brickMat = ctx.createProceduralMaterial('urbanBrick', 'brick', {
     size: 128,
-    baseHex: '#7a493c',
-    accentHex: '#4b2c23',
+    baseHex: '#795951',
+    accentHex: '#573f3a',
     uScale: 4,
     vScale: 3,
-    bumpLevel: 1.0,
+    bumpLevel: 0.64,
   });
   const sidewalkMat = ctx.createProceduralMaterial('urbanSidewalk', 'concrete', {
     size: 128,
@@ -41,7 +42,7 @@ export function buildUrbanMap(ctx: MapBuildContext): void {
     accentHex: '#454b53',
     uScale: 6,
     vScale: 6,
-    bumpLevel: 0.75,
+    bumpLevel: 0.48,
   });
   const barrierMat = ctx.createProceduralMaterial('urbanBarrier', 'concrete', {
     size: 128,
@@ -187,6 +188,7 @@ export function buildUrbanMap(ctx: MapBuildContext): void {
     castShadow: false,
     pickable: false,
   });
+  buildUrbanLandmarks(ctx, URBAN_MAP_DEF.bombSites);
 }
 
 function buildEnterableBuilding(

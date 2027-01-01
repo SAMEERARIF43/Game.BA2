@@ -9,6 +9,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { TACTICAL_EQUIPMENT, TacticalEquipmentId } from './types';
+import { SmokeCloudRenderer } from './SmokeCloudRenderer';
 
 interface BarrageShell {
   mesh: Mesh;
@@ -37,8 +38,6 @@ interface TacticalProjectile {
 }
 
 export interface SmokeCloudEffect {
-  meshes: Mesh[];
-  mat: StandardMaterial;
   x: number;
   y: number;
   z: number;
@@ -55,13 +54,6 @@ export interface TacticalEffectsCallbacks {
 
 const MAX_POOLED_BLASTS = 10;
 const BARRAGE_SHELL_SPEED = 42;
-const SMOKE_PUFF_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
-  [0, 1.35, 0],
-  [-1.85, 1.05, 1.15],
-  [1.9, 1.1, 0.95],
-  [-1.2, 1.15, -1.75],
-  [1.5, 1.25, -1.45],
-];
 
 export class TacticalEffectsManager {
   private readonly scene: Scene;
@@ -85,10 +77,11 @@ export class TacticalEffectsManager {
   private readonly impactScratch = new Vector3();
   private readonly barrageCenterScratch = new Vector3();
   private projSeq = 0;
-  private smokeSeq = 0;
+  private readonly smokeRenderer: SmokeCloudRenderer;
 
   constructor(scene: Scene, callbacks: TacticalEffectsCallbacks) {
     this.scene = scene;
+    this.smokeRenderer = new SmokeCloudRenderer(scene);
     this.callbacks = callbacks;
     this.tacticalMeshPredicate = (mesh: AbstractMesh): boolean =>
       mesh.checkCollisions && mesh.isEnabled() && !mesh.metadata?.isBot;
@@ -301,31 +294,7 @@ export class TacticalEffectsManager {
   }
 
   public spawnSmokeCloud(pos: Vector3, radiusMeters: number, durationSec: number): void {
-    const id = ++this.smokeSeq;
-    const smokeMat = new StandardMaterial(`smokeMat_${id}`, this.scene);
-    smokeMat.diffuseColor = new Color3(0.74, 0.78, 0.84);
-    smokeMat.emissiveColor = new Color3(0.22, 0.25, 0.29);
-    smokeMat.specularColor = Color3.Black();
-    smokeMat.alpha = 0.72;
-    smokeMat.disableDepthWrite = true;
-
-    const meshes = SMOKE_PUFF_OFFSETS.map(([ox, oy, oz], idx) => {
-      const puff = MeshBuilder.CreateSphere(
-        `smokePuff_${id}_${idx}`,
-        { diameter: idx === 0 ? radiusMeters * 1.15 : radiusMeters * 0.86, segments: 10 },
-        this.scene
-      );
-      puff.position.set(pos.x + ox, pos.y + oy, pos.z + oz);
-      puff.material = smokeMat;
-      puff.isPickable = false;
-      puff.checkCollisions = false;
-      puff.scaling.setAll(0.45);
-      return puff;
-    });
-
     this.smokeClouds.push({
-      meshes,
-      mat: smokeMat,
       x: pos.x,
       y: pos.y + 1.2,
       z: pos.z,
@@ -333,6 +302,7 @@ export class TacticalEffectsManager {
       life: durationSec,
       maxLife: durationSec,
     });
+    this.smokeRenderer.add(this.smokeClouds[this.smokeClouds.length - 1]);
     this.callbacks.onSmokeCloudsChanged(this.smokeClouds);
   }
 
@@ -448,21 +418,11 @@ export class TacticalEffectsManager {
         const cloud = this.smokeClouds[i];
         cloud.life -= dt;
         if (cloud.life <= 0) {
-          for (const m of cloud.meshes) {
-            m.dispose();
-          }
-          cloud.mat.dispose();
+          this.smokeRenderer.remove(cloud);
           this.smokeClouds.splice(i, 1);
           cloudsChanged = true;
         } else {
-          const age = cloud.maxLife - cloud.life;
-          const expandT = Math.min(1, age / 0.65);
-          const fadeT = cloud.life < 2.5 ? cloud.life / 2.5 : 1;
-          cloud.mat.alpha = 0.72 * fadeT;
-          const scale = 0.45 + expandT * 0.55;
-          for (const m of cloud.meshes) {
-            m.scaling.setAll(scale);
-          }
+          this.smokeRenderer.update(cloud);
         }
       }
       if (cloudsChanged) {
@@ -485,12 +445,11 @@ export class TacticalEffectsManager {
       p.mesh.dispose();
     }
     this.tacticalProjectiles.length = 0;
-    for (const c of this.smokeClouds) {
-      for (const m of c.meshes) {
-        m.dispose();
-      }
-      c.mat.dispose();
-    }
+    this.clearSmoke();
+  }
+
+  public clearSmoke(): void {
+    for (const cloud of this.smokeClouds) this.smokeRenderer.remove(cloud);
     this.smokeClouds.length = 0;
     this.callbacks.onSmokeCloudsChanged([]);
   }

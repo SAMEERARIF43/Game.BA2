@@ -68,7 +68,7 @@ export class MapManager {
   }
 
   public updateSky(dt: number): void {
-    if (this.cloudDriftEnabled && this.skyDome) {
+    if (this.cloudDriftEnabled && this.skyDome && this.activeMapId !== 'urban') {
       this.skyDome.rotation.y += dt * 0.003;
     }
   }
@@ -96,7 +96,7 @@ export class MapManager {
     this.sunLight.intensity = def.sunIntensity;
 
     this.hemiLight.intensity = def.ambientIntensity;
-    this.hemiLight.diffuse = Color3.FromHexString(def.skyHorizonHex);
+    this.hemiLight.diffuse = Color3.FromHexString(def.id === 'urban' ? '#9dbcef' : def.skyHorizonHex);
     this.hemiLight.groundColor = Color3.FromHexString(def.ambientGroundHex);
 
     const rimDirection = def.sunDirection.clone().scale(-1).normalize();
