@@ -20,7 +20,8 @@ import {
 import { PooledTracerRingBuffer, getVfxQualityBudget } from '../game/combatVfx';
 import { GameMode, isHostile } from '../game/gameModeRules';
 import { getCharacterForWeaponId } from '../game/loadoutRules';
-import { CharacterId, GraphicsQuality, HitZone, MatchParticipant, WeaponId } from '../game/types';
+import { CharacterId, GraphicsQuality, HitZone, MatchParticipant, WeaponId, WEAPONS } from '../game/types';
+import { LaneRoutes, TacticalPlanner, smokeBetween, smokeSafe, walkClear, type Obstacle, type Point, type Position } from './tacticalPlanner';
 import { resolveWeaponId } from '../shared/loadoutRegistry';
 import { MapDefinition, TeamId } from '../maps/types';
 import { MatchManager, RESPAWN_DELAY_SEC } from '../match/MatchManager';
@@ -69,6 +70,13 @@ interface BotAgent {
   name: string;
   team: TeamId;
   weaponName: string;
+  tactics: TacticalPlanner;
+  route?: { x: number; z: number; steps: Point[] };
+  objective?: string;
+  weapon: typeof WEAPONS[WeaponId];
+  rounds: number;
+  reload: number;
+  progressOrigin: Vector3;
   root: TransformNode;
   pivot: TransformNode;
   upperBodyPivot: TransformNode;
@@ -140,6 +148,9 @@ export class BotManager {
   private callbacks: BotManagerCallbacks;
 
   private mapDef: MapDefinition | null = null;
+  private readonly walls: Obstacle[] = [];
+  private lanes?: LaneRoutes;
+  private playerCollider: Mesh | null = null;
   private gameMode: GameMode = 'tdm';
   private bots: BotAgent[] = [];
   private botRays: Ray[] = [];
@@ -155,8 +166,20 @@ export class BotManager {
   private redEmissive = new Color3(0.14, 0.03, 0.03);
   private smokeClouds: Array<{ x: number; y: number; z: number; radius: number }> = [];
   private readonly spawnGroundRay = new Ray(Vector3.Zero(), new Vector3(0, -1, 0), 3);
+  private readonly coverRay = new Ray(Vector3.Zero(), Vector3.Forward());
+  // Sloped ramps occupy only part of their movement box. Check the actual mesh for sight.
+  private readonly occluded = (p: Point, y: number, threat: Position): boolean => {
+    const ray = this.coverRay;
+    ray.origin.set(p.x, y, p.z);
+    ray.direction.set(threat.x - p.x, threat.y - y, threat.z - p.z);
+    const distance = ray.direction.length();
+    if (!Number.isFinite(distance) || distance <= 0.35) return false;
+    ray.direction.scaleInPlace(1 / distance);
+    ray.length = distance - 0.35;
+    return !!this.scene.pickWithRay(ray, this.collisionPickPredicate, true)?.hit;
+  };
   private readonly collisionPickPredicate = (mesh: AbstractMesh): boolean =>
-    mesh.checkCollisions && mesh.isEnabled() && !mesh.metadata?.isBot;
+    mesh !== this.playerCollider && mesh.checkCollisions && mesh.isEnabled() && !mesh.metadata?.isBot;
 
   constructor(scene: Scene, match: MatchManager, callbacks: BotManagerCallbacks) {
     this.scene = scene;
@@ -249,6 +272,15 @@ export class BotManager {
   ): void {
     this.clearBots();
     this.mapDef = mapDef;
+    this.playerCollider = this.callbacks.getPlayerTarget().collider;
+    // Collision meshes are static until map swap. Ignore actors and visual dressing.
+    for (const mesh of this.scene.meshes) {
+      if (!this.collisionPickPredicate(mesh)) continue;
+      mesh.computeWorldMatrix(true);
+      const { minimumWorld: min, maximumWorld: max } = mesh.getBoundingInfo().boundingBox;
+      this.walls.push({ minX: min.x, minY: min.y, minZ: min.z, maxX: max.x, maxY: max.y, maxZ: max.z });
+    }
+    if (blueBots.length || redBots.length) this.lanes = new LaneRoutes(this.walls, 27.2);
     this.ensureOperatorPalettes();
 
     const weapons = ['AK-47 Heavy Rifle', 'Vector-9 SMG', 'M870 Combat Shotgun', 'AWP-50 Sniper'];
@@ -292,6 +324,10 @@ export class BotManager {
 
   public clearBots(): void {
     this.tracerPool.clear();
+    this.walls.length = 0;
+    this.lanes = undefined;
+    this.smokeClouds.length = 0;
+    this.playerCollider = null;
 
     for (const bot of this.bots) {
       this.disposeRay(bot.obstacleRay);
@@ -559,6 +595,14 @@ export class BotManager {
 
     const damageApplied = Math.round(baseDamage * (zone === 'head' ? headshotMultiplier : 1));
     bot.hp = Math.max(0, bot.hp - damageApplied);
+    if (bot.hp > 0 && damageApplied > 0) {
+      const attacker = this.bots.find(other => other.id === attackerId);
+      const player = this.callbacks.getPlayerTarget();
+      const source = attacker?.root.position ?? (attackerId === player.id ? player.eyePosition : null);
+      if (source && (this.gameMode === 'ffa' || (attacker?.team ?? this.match.getLocalTeam()) !== bot.team)) {
+        bot.tactics.remember(source, true, attacker ? 1.35 : 0);
+      }
+    }
     bot.hitFlashTimer = 0.1;
     bot.bodyMat.emissiveColor = new Color3(0.9, 0.42, 0.18);
     bot.headMat.emissiveColor = new Color3(1.1, 0.35, 0.22);
@@ -567,6 +611,7 @@ export class BotManager {
     if (bot.hp <= 0) {
       killed = true;
       bot.isAlive = false;
+      this.resetTactics(bot);
       bot.respawnTimer = RESPAWN_DELAY_SEC;
       bot.deathRollDir = Math.random() > 0.5 ? 1 : -1;
       bot.headMesh.isPickable = false;
@@ -599,6 +644,7 @@ export class BotManager {
   }
 
   public update(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
     const clampedDt = Math.min(dt, 0.05);
     this.tracerPool.update(clampedDt);
 
@@ -684,9 +730,21 @@ export class BotManager {
     bot.upperBodyPivot.rotation.x = bot.aimPitch;
   }
 
-  private updateBotAI(bot: BotAgent, dt: number): void {
-    const speedScale = bot.blindTimer > 0 ? 0.35 : bot.slowTimer > 0 ? 0.48 : 1.0;
+  private chooseLane(bot: BotAgent, objective?: Point): void {
+    bot.route = undefined;
+    const points = this.mapDef?.waypoints;
+    if (!points?.length) return;
+    const index = bot.tactics.laneIndex(bot.root.position, points, this.walls, objective);
+    if (index >= 0) bot.currentWaypoint.copyFrom(points[index]);
+  }
 
+  private updateBotAI(bot: BotAgent, dt: number): void {
+    const pos = bot.root.position;
+    const speedScale = bot.blindTimer > 0 ? 0.35 : bot.slowTimer > 0 ? 0.48 : 1.0;
+    if (bot.reload > 0) {
+      bot.reload = Math.max(0, bot.reload - dt);
+      if (!bot.reload) bot.rounds = bot.weapon.magSize;
+    }
     if (bot.blindTimer > 0) {
       if (this.gameMode === 'bomb') this.match.cancelBombInteraction(bot.id);
       bot.targetEnemyId = null;
@@ -700,10 +758,89 @@ export class BotManager {
       return;
     }
 
+    let urgent: Point | undefined;
+    let support: Point | undefined;
+    if (this.gameMode === 'bomb') {
+      const bomb = this.match.getBombState();
+      if (!bomb || bomb.phase === 'round_end') return;
+      const planted = bomb.phase === 'planted';
+      const carrier = bomb.carrierId;
+      if (planted) {
+        support = { x: bomb.plantX, z: bomb.plantZ };
+        if (bot.team === 'red') {
+          let defuser = bomb.actionPlayerId;
+          if (!defuser) {
+            let closest = Infinity;
+            for (const other of this.bots) {
+              if (!other.isAlive || other.team !== 'red') continue;
+              const d = Math.hypot(other.root.position.x - bomb.plantX, other.root.position.z - bomb.plantZ);
+              if (d < closest) { closest = d; defuser = other.id; }
+            }
+          }
+          if (bot.id === defuser) urgent = support;
+        }
+      } else {
+        const sites = this.mapDef!.bombSites;
+        const lane = bot.team === 'blue' && carrier ? carrier.charCodeAt(carrier.length - 1) : bot.tactics.slot;
+        support = sites[lane % sites.length]?.position;
+        if (bot.id === carrier) urgent = support;
+      }
+      if (urgent && (planted ? this.match.isWithinPlantedBomb(pos.x, pos.z)
+        : this.match.getBombPlantSiteForPos(pos.x, pos.z))) {
+        this.match.updateBombInteraction({
+          id: bot.id, team: bot.team, x: pos.x, y: pos.y, z: pos.z, isAlive: bot.isAlive,
+        }, true, dt);
+        return;
+      }
+      this.match.cancelBombInteraction(bot.id);
+      const assignment = planted ? 'retake' : 'guard-' + carrier;
+      if (bot.objective !== assignment) {
+        bot.objective = assignment;
+        this.chooseLane(bot, support);
+      }
+    }
+
     bot.losScanTimer -= dt;
     if (bot.losScanTimer <= 0) {
       bot.losScanTimer = 0.14 + Math.random() * 0.06;
       this.scanForEnemy(bot);
+    }
+    const target = bot.targetEnemyPos;
+    if (target && this.smokeClouds.length && smokeBetween(this.smokeClouds, 1.1,
+      pos.x, pos.y + 1.55, pos.z, target.x, target.y, target.z)) {
+      bot.targetEnemyId = null;
+      bot.targetEnemyPos = null;
+    }
+    const visible = !!bot.targetEnemyPos && !bot.lostSightTimer;
+    const destination = urgent ?? bot.currentWaypoint;
+    if (urgent || (!bot.targetEnemyId && !bot.tactics.target)) {
+      if (!bot.route || bot.route.x !== destination.x || bot.route.z !== destination.z) {
+        bot.route = { x: destination.x, z: destination.z, steps: this.lanes?.path(pos, destination) ?? [] };
+      }
+      const next = bot.route.steps[0];
+      if (next && Math.hypot(next.x - pos.x, next.z - pos.z) <= 0.05) bot.route.steps.shift();
+    } else bot.route = undefined;
+    const waypoint = bot.route?.steps[0] ?? destination;
+    const move = bot.tactics.update(dt, pos, waypoint, this.walls, this.smokeClouds,
+      bot.hp, bot.reload, visible, !!urgent);
+    if (urgent || move) {
+      if (move) bot.route = undefined;
+      const goal = move ?? waypoint;
+      const dx = goal.x - pos.x, dz = goal.z - pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.05 && move?.kind !== 'hold') {
+        const speed = Math.min(BOT_MOVE_SPEED * speedScale, d / dt);
+        bot.movementScratch.set(dx * speed / d, 0, dz * speed / d);
+        this.moveBotWithAvoidance(bot, bot.movementScratch, dt, !!move || !!bot.route?.steps.length, !!urgent);
+        if (!visible) {
+          bot.yaw = this.lerpAngle(bot.yaw, Math.atan2(dx, dz), 1 - Math.exp(-7 * dt));
+          bot.root.rotation.y = bot.yaw;
+        }
+      } else if (!visible && bot.tactics.lastThreatPos) {
+        const threat = bot.tactics.lastThreatPos;
+        bot.yaw = this.lerpAngle(bot.yaw, Math.atan2(threat.x - pos.x, threat.z - pos.z), 1 - Math.exp(-7 * dt));
+        bot.root.rotation.y = bot.yaw;
+      }
     }
 
     bot.strafeSwitchTimer -= dt;
@@ -713,39 +850,34 @@ export class BotManager {
     }
 
     if (bot.targetEnemyId && bot.targetEnemyPos) {
-      if (this.gameMode === 'bomb') this.match.cancelBombInteraction(bot.id);
       if (bot.lostSightTimer > 0) {
         bot.lostSightTimer -= dt;
         if (bot.lostSightTimer <= 0) {
           bot.targetEnemyId = null;
           bot.targetEnemyPos = null;
-          bot.currentWaypoint = this.pickRandomWaypoint(bot.root.position);
-          return;
         }
+        return;
       }
-
-      const toEnemyX = bot.targetEnemyPos.x - bot.root.position.x;
-      const toEnemyZ = bot.targetEnemyPos.z - bot.root.position.z;
+      const toEnemyX = bot.targetEnemyPos.x - pos.x;
+      const toEnemyZ = bot.targetEnemyPos.z - pos.z;
       const dist = Math.hypot(toEnemyX, toEnemyZ);
       const desiredYaw = Math.atan2(toEnemyX, toEnemyZ);
       bot.yaw = this.lerpAngle(bot.yaw, desiredYaw, 1 - Math.exp(-10 * dt));
       bot.root.rotation.y = bot.yaw;
 
-      bot.rightScratch.set(Math.cos(bot.yaw), 0, -Math.sin(bot.yaw));
-      bot.forwardScratch.set(Math.sin(bot.yaw), 0, Math.cos(bot.yaw));
-      let moveX = bot.rightScratch.x * bot.strafeDir * BOT_STRAFE_SPEED * speedScale;
-      let moveZ = bot.rightScratch.z * bot.strafeDir * BOT_STRAFE_SPEED * speedScale;
-      if (bot.hp < 40 || dist < 6.5) {
-        moveX -= bot.forwardScratch.x * 2.6 * speedScale;
-        moveZ -= bot.forwardScratch.z * 2.6 * speedScale;
-      } else if (dist > 22) {
-        moveX += bot.forwardScratch.x * 2.8 * speedScale;
-        moveZ += bot.forwardScratch.z * 2.8 * speedScale;
+      if (!urgent && !move) {
+        bot.rightScratch.set(Math.cos(bot.yaw), 0, -Math.sin(bot.yaw));
+        bot.forwardScratch.set(Math.sin(bot.yaw), 0, Math.cos(bot.yaw));
+        const advance = bot.hp < 40 || dist < 6.5 ? -2.6 : dist > 22 ? 2.8 : 0;
+        bot.movementScratch.set(
+          (bot.rightScratch.x * bot.strafeDir * BOT_STRAFE_SPEED + bot.forwardScratch.x * advance) * speedScale,
+          0,
+          (bot.rightScratch.z * bot.strafeDir * BOT_STRAFE_SPEED + bot.forwardScratch.z * advance) * speedScale
+        );
+        this.moveBotWithAvoidance(bot, bot.movementScratch, dt);
       }
 
-      bot.movementScratch.set(moveX, 0, moveZ);
-      this.moveBotWithAvoidance(bot, bot.movementScratch, dt);
-
+      if (bot.reload > 0) return;
       if (bot.reactionTimer > 0) {
         bot.reactionTimer -= dt;
       } else if (bot.burstPauseTimer > 0) {
@@ -756,119 +888,49 @@ export class BotManager {
       } else {
         bot.fireCooldown -= dt * (bot.slowTimer > 0 ? 0.65 : 1.0);
         if (bot.fireCooldown <= 0 && bot.burstShotsLeft > 0) {
-          this.fireBotShot(bot, bot.targetEnemyPos);
-          bot.burstShotsLeft -= 1;
           bot.fireCooldown = 0.15;
-          if (bot.burstShotsLeft <= 0) {
-            bot.burstPauseTimer = 0.42 + Math.random() * 0.35;
-          }
+          if (!this.fireBotShot(bot, bot.targetEnemyPos)) return;
+          if (--bot.rounds === 0) bot.reload = bot.weapon.reloadTimeSec;
+          bot.burstShotsLeft -= 1;
+          if (bot.burstShotsLeft <= 0) bot.burstPauseTimer = 0.42 + Math.random() * 0.35;
         }
       }
       return;
     }
-
-    // Objective behavior in Secure Bomb mode
-    if (this.gameMode === 'bomb') {
-      const bombState = this.match.getBombState();
-      if (bombState && bombState.phase === 'unplanted' && bot.team === 'blue' && bombState.carrierId === bot.id) {
-        const sites = this.mapDef?.bombSites ?? [];
-        const targetSite = sites[bot.id.charCodeAt(bot.id.length - 1) % Math.max(1, sites.length)];
-        if (targetSite) {
-          const sdx = targetSite.position.x - bot.root.position.x;
-          const sdz = targetSite.position.z - bot.root.position.z;
-          const sdist = Math.hypot(sdx, sdz);
-          if (sdist <= targetSite.radius * 0.72) {
-            this.match.updateBombInteraction(
-              {
-                id: bot.id,
-                team: bot.team,
-                x: bot.root.position.x,
-                y: bot.root.position.y,
-                z: bot.root.position.z,
-                isAlive: bot.isAlive,
-              },
-              true,
-              dt
-            );
-            return;
-          }
-          bot.currentWaypoint = targetSite.position.clone();
-        }
-      } else if (bombState && bombState.phase === 'planted' && bot.team === 'red') {
-        const bdx = bombState.plantX - bot.root.position.x;
-        const bdz = bombState.plantZ - bot.root.position.z;
-        const bdist = Math.hypot(bdx, bdz);
-        if (bdist <= 3.6) {
-          this.match.updateBombInteraction(
-            {
-              id: bot.id,
-              team: bot.team,
-              x: bot.root.position.x,
-              y: bot.root.position.y,
-              z: bot.root.position.z,
-              isAlive: bot.isAlive,
-            },
-            true,
-            dt
-          );
-          return;
-        }
-        bot.currentWaypoint = new Vector3(bombState.plantX, 0.2, bombState.plantZ);
-      }
-      this.match.cancelBombInteraction(bot.id);
-    }
-
-    const toWaypointX = bot.currentWaypoint.x - bot.root.position.x;
-    const toWaypointZ = bot.currentWaypoint.z - bot.root.position.z;
-    const flatDist = Math.hypot(toWaypointX, toWaypointZ);
-    if (flatDist < 1.35) {
-      bot.currentWaypoint = this.pickRandomWaypoint(bot.root.position);
+    if (move || urgent) return;
+    const dx = waypoint.x - pos.x, dz = waypoint.z - pos.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance <= 0.05 || (waypoint === destination && distance < 1.35)) {
+      this.chooseLane(bot, support);
       return;
     }
-
-    const dirX = toWaypointX / flatDist;
-    const dirZ = toWaypointZ / flatDist;
-    const desiredYaw = Math.atan2(dirX, dirZ);
-    bot.yaw = this.lerpAngle(bot.yaw, desiredYaw, 1 - Math.exp(-7 * dt));
+    bot.yaw = this.lerpAngle(bot.yaw, Math.atan2(dx, dz), 1 - Math.exp(-7 * dt));
     bot.root.rotation.y = bot.yaw;
+    const scale = Math.min(BOT_MOVE_SPEED * speedScale / distance, 1 / dt);
+    bot.movementScratch.set(dx * scale, 0, dz * scale);
+    this.moveBotWithAvoidance(bot, bot.movementScratch, dt, !!bot.route?.steps.length);
 
-    bot.movementScratch.set(
-      dirX * BOT_MOVE_SPEED * speedScale,
-      0,
-      dirZ * BOT_MOVE_SPEED * speedScale
-    );
-    const moved = this.moveBotWithAvoidance(bot, bot.movementScratch, dt);
-    if (!moved) {
-      bot.currentWaypoint = this.pickRandomWaypoint(bot.root.position);
-      bot.stuckTimer = 0;
-    }
-
-    // Stuck detection: if bot barely moved, pick a new waypoint
-    const movedDist = Math.hypot(
-      bot.root.position.x - bot.prevPos.x,
-      bot.root.position.y - bot.prevPos.y,
-      bot.root.position.z - bot.prevPos.z
-    );
-    if (movedDist < 0.02 * dt) {
-      bot.stuckTimer += dt;
-      if (bot.stuckTimer > 1.2) {
-        bot.currentWaypoint = this.pickRandomWaypoint(bot.root.position);
-        bot.stuckTimer = 0;
+    // Net progress catches alternating left/right steps as well as stationary bots.
+    bot.stuckTimer += dt;
+    if (bot.stuckTimer >= 0.85) {
+      if (Vector3.DistanceSquared(pos, bot.progressOrigin) < 0.35) {
+        bot.tactics.recover(pos, bot.currentWaypoint, this.walls, this.smokeClouds);
+        this.chooseLane(bot, support);
       }
-    } else {
+      bot.progressOrigin.copyFrom(pos);
       bot.stuckTimer = 0;
     }
   }
 
-  private moveBotWithAvoidance(bot: BotAgent, desiredVel: Vector3, dt: number): boolean {
+  private moveBotWithAvoidance(bot: BotAgent, desiredVel: Vector3, dt: number, direct = false, urgent = false): boolean {
     const speed = Math.hypot(desiredVel.x, desiredVel.z);
-    if (speed < 0.05) return true;
+    if (!Number.isFinite(speed) || speed < 0.05) return false;
 
     bot.directionScratch.set(desiredVel.x / speed, 0, desiredVel.z / speed);
     bot.probeOriginScratch.set(bot.root.position.x, bot.root.position.y + 0.85, bot.root.position.z);
 
     bot.moveDirectionScratch.copyFrom(bot.directionScratch);
-    if (this.isObstacleAhead(bot, bot.moveDirectionScratch, 1.25)) {
+    if (!direct && this.isObstacleAhead(bot, bot.moveDirectionScratch, 1.25)) {
       bot.leftScratch.set(-bot.directionScratch.z, 0, bot.directionScratch.x);
       bot.rightScratch.set(bot.directionScratch.z, 0, -bot.directionScratch.x);
       if (!this.isObstacleAhead(bot, bot.leftScratch, 1.35)) {
@@ -882,7 +944,9 @@ export class BotManager {
 
     const nextX = Math.max(-27.2, Math.min(27.2, bot.root.position.x + bot.moveDirectionScratch.x * speed * dt));
     const nextZ = Math.max(-27.2, Math.min(27.2, bot.root.position.z + bot.moveDirectionScratch.z * speed * dt));
-
+    const next = bot.probeOriginScratch.set(nextX, bot.root.position.y, nextZ);
+    if (!walkClear(bot.root.position, next, this.walls, 27.2)
+      || (!urgent && this.smokeClouds.length && !smokeSafe(bot.root.position, next, this.smokeClouds))) return false;
     const groundY = this.sampleGroundY(bot, nextX, bot.root.position.y + 1.35, nextZ);
     if (groundY !== null && groundY - bot.root.position.y <= 0.9) {
       bot.root.position.y += (groundY - bot.root.position.y) * Math.min(1, dt * 14);
@@ -973,7 +1037,7 @@ export class BotManager {
     }
 
     if (closestId) {
-      // We have LOS on a target
+      if (bot.targetEnemyPos) bot.tactics.remember(bot.targetEnemyPos);
       if (closestId !== bot.targetEnemyId) {
         // New target acquired — distance-scaled reaction delay
         const reactionBase = 0.22 + Math.random() * 0.14; // 0.22-0.36s
@@ -997,30 +1061,8 @@ export class BotManager {
     if (dist <= 1e-4) {
       return true;
     }
-    if (this.smokeClouds.length > 0 && dist > 0.05) {
-      const segDx = to.x - from.x;
-      const segDy = to.y - from.y;
-      const segDz = to.z - from.z;
-      const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz;
-      if (segLenSq > 0.0001) {
-        for (const cloud of this.smokeClouds) {
-          const cx = cloud.x - from.x;
-          const cy = cloud.y + 1.1 - from.y;
-          const cz = cloud.z - from.z;
-          const t = Math.max(
-            0,
-            Math.min(1, (cx * segDx + cy * segDy + cz * segDz) / segLenSq)
-          );
-          const nearX = from.x + segDx * t - cloud.x;
-          const nearY = from.y + segDy * t - (cloud.y + 1.1);
-          const nearZ = from.z + segDz * t - cloud.z;
-          const effectiveRadius = cloud.radius * 0.92;
-          if (nearX * nearX + nearY * nearY + nearZ * nearZ <= effectiveRadius * effectiveRadius) {
-            return false;
-          }
-        }
-      }
-    }
+    if (this.smokeClouds.length && smokeBetween(this.smokeClouds, 1.1,
+      from.x, from.y, from.z, to.x, to.y, to.z)) return false;
 
     bot.losDirectionScratch.set(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
     bot.losRay.origin.copyFrom(from);
@@ -1033,7 +1075,7 @@ export class BotManager {
     return !hit?.hit;
   }
 
-  private fireBotShot(bot: BotAgent, targetPos: Vector3): void {
+  private fireBotShot(bot: BotAgent, targetPos: Vector3): boolean {
     const eyeOrigin = bot.shotOriginScratch.set(
       bot.root.position.x,
       bot.root.position.y + 1.48,
@@ -1043,6 +1085,7 @@ export class BotManager {
     const toTargetY = targetPos.y - eyeOrigin.y;
     const toTargetZ = targetPos.z - eyeOrigin.z;
     const dist = Math.hypot(toTargetX, toTargetY, toTargetZ);
+    if (!this.hasLineOfSight(bot, eyeOrigin, targetPos, dist)) return false;
     const direction = bot.shotDirectionScratch;
     if (dist > 1e-4) {
       const invDist = 1 / dist;
@@ -1086,12 +1129,6 @@ export class BotManager {
       player.collider.isPickable = prevPickable;
     }
 
-    bot.muzzleFlash.isVisible = true;
-    bot.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
-    const flashScale = 0.8 + Math.random() * 0.45;
-    bot.muzzleFlash.scaling.setAll(flashScale);
-    bot.muzzleFlashTimer = 0.045;
-
     const muzzleWorld = bot.muzzlePoint.getAbsolutePosition();
     const endPoint = bot.shotTargetScratch;
     if (pick?.hit && pick.pickedPoint) {
@@ -1103,9 +1140,17 @@ export class BotManager {
         eyeOrigin.z + direction.z * 70
       );
     }
+    if (this.smokeClouds.length && (smokeBetween(this.smokeClouds, 1.1, eyeOrigin.x, eyeOrigin.y,
+      eyeOrigin.z, endPoint.x, endPoint.y, endPoint.z) || smokeBetween(this.smokeClouds, 1.1,
+      muzzleWorld.x, muzzleWorld.y, muzzleWorld.z, endPoint.x, endPoint.y, endPoint.z))) return false;
+    bot.muzzleFlash.isVisible = true;
+    bot.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+    const flashScale = 0.8 + Math.random() * 0.45;
+    bot.muzzleFlash.scaling.setAll(flashScale);
+    bot.muzzleFlashTimer = 0.045;
     this.spawnBotTracer(muzzleWorld, endPoint, bot.team);
 
-    if (!pick?.hit || !pick.pickedMesh) return;
+    if (!pick?.hit || !pick.pickedMesh) return true;
 
     const hitDist = Math.round(pick.distance * 10) / 10;
 
@@ -1126,7 +1171,7 @@ export class BotManager {
         bot.root.position.clone(),
         bot.hp
       );
-      return;
+      return true;
     }
 
     const meta = pick.pickedMesh.metadata as
@@ -1143,6 +1188,7 @@ export class BotManager {
         hitDist
       );
     }
+    return true;
   }
 
   private spawnBotTracer(start: Vector3, end: Vector3, team: TeamId): void {
@@ -1182,22 +1228,23 @@ export class BotManager {
     bot.stuckTimer = 0;
     bot.blindTimer = 0;
     bot.slowTimer = 0;
-    bot.currentWaypoint = this.pickRandomWaypoint(bot.root.position);
+    this.resetTactics(bot);
+    this.chooseLane(bot);
     this.restoreBotColors(bot);
     this.match.setParticipantAlive(bot.id, true, 0);
   }
 
-  private pickRandomWaypoint(nearPos: Vector3): Vector3 {
-    const wps = this.mapDef?.waypoints ?? [new Vector3(0, 0.2, 0)];
-    if (wps.length === 1) return wps[0].clone();
-
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const candidate = wps[Math.floor(Math.random() * wps.length)];
-      if (Vector3.DistanceSquared(candidate, nearPos) > 9) {
-        return candidate.clone();
-      }
-    }
-    return wps[Math.floor(Math.random() * wps.length)].clone();
+  private resetTactics(bot: BotAgent): void {
+    bot.tactics = new TacticalPlanner(bot.tactics.slot, this.gameMode === 'ffa', 27.2, 1.1, this.occluded);
+    bot.objective = undefined;
+    bot.route = undefined;
+    bot.stuckTimer = 0;
+    bot.progressOrigin.copyFrom(bot.root.position);
+    bot.rounds = bot.weapon.magSize;
+    bot.reload = 0;
+    bot.targetEnemyId = null;
+    bot.targetEnemyPos = null;
+    bot.losScanTimer = 0;
   }
 
   private restoreBotColors(bot: BotAgent): void {
@@ -1252,7 +1299,14 @@ export class BotManager {
     rig.root.position.set(spawnPos.x, groundY, spawnPos.z);
     rig.root.rotation.y = yaw;
 
+    const slot = this.gameMode === 'ffa' ? this.bots.length : this.bots.filter(b => b.team === team).length;
+    const weapon = WEAPONS[weaponId];
     const bot: BotAgent = {
+      tactics: new TacticalPlanner(slot, this.gameMode === 'ffa', 27.2, 1.1, this.occluded),
+      weapon,
+      rounds: weapon.magSize,
+      reload: 0,
+      progressOrigin: rig.root.position.clone(),
       id,
       name,
       team,
@@ -1294,7 +1348,7 @@ export class BotManager {
       losRay: new Ray(Vector3.Zero(), new Vector3(0, 0, 1), BOT_DETECT_RANGE),
       shotRay: new Ray(Vector3.Zero(), new Vector3(0, 0, 1), 90),
       deathRollDir: 1,
-      currentWaypoint: this.pickRandomWaypoint(rig.root.position),
+      currentWaypoint: rig.root.position.clone(),
       strafeDir: Math.random() > 0.5 ? 1 : -1,
       strafeSwitchTimer: 1.0,
       losScanTimer: Math.random() * 0.14,
@@ -1313,6 +1367,7 @@ export class BotManager {
       headMat: rig.headMat,
     };
 
+    this.chooseLane(bot);
     this.botRays.push(bot.obstacleRay, bot.groundRay, bot.losRay, bot.shotRay);
     this.restoreBotColors(bot);
     this.bots.push(bot);
@@ -1321,6 +1376,7 @@ export class BotManager {
   public dispose(): void {
     this.clearBots();
     this.disposeRay(this.spawnGroundRay);
+    this.disposeRay(this.coverRay);
     this.tracerPool.dispose();
     this.blueTracerMat.dispose();
     this.redTracerMat.dispose();

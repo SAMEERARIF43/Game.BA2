@@ -7,6 +7,7 @@ import {
 } from '../../src/multiplayer/types.ts';
 import { getMapCollisionBoxes, hasLineOfSight, rayIntersectsAABB } from '../mapCollision.ts';
 import { chooseSpawn, navigate, strafe, type Route } from '../navigation.ts';
+import { TacticalPlanner, smokeBetween, smokeSafe, type Point } from '../../src/bots/tacticalPlanner.ts';
 import { randomUUID } from 'node:crypto';
 import { type Client, Room, ServerError } from '@colyseus/core';
 import {
@@ -89,6 +90,8 @@ export interface PublicRoomSummary {
 
 interface BotBrain {
   route?: Route;
+  tactics?: TacticalPlanner;
+  objective?: string;
   waypointIndex: number;
   fireCooldownMs: number;
   yaw: number;
@@ -613,18 +616,9 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     }
   }
 
-  private smokeBlocks(from: PlayerSchemaType, to: PlayerSchemaType): boolean {
-    if (!this.state.smokeClouds.size) return false;
-    const dx = to.x - from.x, dy = to.y + 1.25 - (from.y + 1.35), dz = to.z - from.z;
-    const lengthSq = dx * dx + dy * dy + dz * dz;
-    if (lengthSq <= 0.05 ** 2) return false;
-    for (const cloud of this.state.smokeClouds.values()) {
-      // TacticalEffects places the cloud at +1.2 m. BotManager tests another +1.1 m.
-      const cx = cloud.x - from.x, cy = cloud.y + 2.3 - (from.y + 1.35), cz = cloud.z - from.z;
-      const t = clamp((cx * dx + cy * dy + cz * dz) / lengthSq, 0, 1);
-      if (Math.hypot(dx * t - cx, dy * t - cy, dz * t - cz) <= cloud.radius * 0.92) return true;
-    }
-    return false;
+  private smokeBlocks(from: PlayerSchemaType, to: PlayerSchemaType, height = 1.25): boolean {
+    return this.state.smokeClouds.size > 0 && smokeBetween(this.state.smokeClouds, 2.3,
+      from.x, from.y + 1.35, from.z, to.x, to.y + height, to.z);
   }
 
   private registerMessageHandlers(): void {
@@ -1313,6 +1307,12 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
 
     target.health = Math.max(0, target.health - damage);
     const killed = target.health <= 0;
+    if (target.isBot) {
+      if (killed) this.botBrains.delete(target.id);
+      else if (hostileHit && damage > 0) {
+        this.brainFor(target).tactics.remember(shooter, true, 1.35);
+      }
+    }
 
     if (!shooter.isBot) {
       const shooterClient = this.clients.find((c) => c.sessionId === shooter.id);
@@ -1793,58 +1793,141 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
     }
   }
 
+  private brainFor(bot: PlayerSchemaType): BotBrain & { tactics: TacticalPlanner } {
+    let brain = this.botBrains.get(bot.id);
+    if (!brain?.tactics) {
+      const map = isValidMapId(this.state.mapId) ? this.state.mapId : 'urban';
+      const independent = this.state.mode === 'ffa';
+      let slot = 0;
+      for (const other of this.state.players.values()) {
+        if (other.id === bot.id) break;
+        if (other.isBot && (independent || other.team === bot.team)) slot++;
+      }
+      const tactics = new TacticalPlanner(slot, independent, 28.5, 2.3);
+      if (!brain) {
+        const index = tactics.laneIndex(bot, SERVER_MAP_LAYOUTS[map].waypoints, getMapCollisionBoxes(map) ?? []);
+        brain = { waypointIndex: Math.max(0, index), fireCooldownMs: 600, yaw: bot.rotY };
+        this.botBrains.set(bot.id, brain);
+      }
+      brain.tactics = tactics;
+    }
+    return brain as BotBrain & { tactics: TacticalPlanner };
+  }
+
+  private nearestDefuser(goal: Point): string {
+    if (this.state.bombActionPlayerId) return this.state.bombActionPlayerId;
+    let best = Infinity, id = '';
+    for (const p of this.state.players.values()) {
+      if (!p.isAlive || p.team !== 'red' || !p.isBot) continue;
+      const d = Math.hypot(p.x - goal.x, p.z - goal.z);
+      if (d < best) { best = d; id = p.id; }
+    }
+    return id;
+  }
+
   private simulateBot(bot: PlayerSchemaType, dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0 || !Number.isFinite(bot.x + bot.y + bot.z)) return;
     const mapId: ServerMapId = isValidMapId(this.state.mapId) ? this.state.mapId : 'urban';
     const layout = SERVER_MAP_LAYOUTS[mapId];
     const mode = normalizeGameMode(this.state.mode, 'tdm');
-    let brain = this.botBrains.get(bot.id);
-    if (!brain) {
-      brain = {
-        waypointIndex: Math.floor(Math.random() * layout.waypoints.length),
-        fireCooldownMs: 600,
-        yaw: bot.rotY,
-      };
-      this.botBrains.set(bot.id, brain);
+    const brain = this.brainFor(bot);
+    const { tactics } = brain;
+    const walls = getMapCollisionBoxes(mapId) ?? [];
+    const clouds = this.state.smokeClouds;
+    let objective: Point | undefined;
+    let urgent = false;
+    if (mode === 'bomb') {
+      if (this.state.bombActionPlayerId === bot.id || this.state.bombPhase === 'round_end') return;
+      const planted = this.state.bombPhase === 'planted';
+      const carrier = this.state.bombCarrierId;
+      if (planted) {
+        objective = { x: this.state.bombX, z: this.state.bombZ };
+        urgent = bot.team === 'red' && this.nearestDefuser(objective) === bot.id;
+      } else {
+        // Attackers support their carrier's lane. Defenders split between sites.
+        const lane = bot.team === 'blue' && carrier ? carrier.charCodeAt(carrier.length - 1) : tactics.slot;
+        objective = layout.bombSites[lane % layout.bombSites.length];
+        urgent = bot.team === 'blue' && bot.id === carrier;
+      }
+      if (urgent && Math.hypot(objective.x - bot.x, objective.z - bot.z) <= BOMB_SITE_RADIUS) return;
+      const assignment = planted ? 'retake' : 'guard-' + carrier;
+      if (brain.objective !== assignment) {
+        brain.objective = assignment;
+        const lane = tactics.laneIndex(bot, layout.waypoints, walls, objective);
+        if (lane >= 0) brain.waypointIndex = lane;
+      }
     }
-
-    if (mode === 'bomb' && (this.state.bombActionPlayerId === bot.id || this.state.bombPhase === 'round_end')) return;
 
     // Look for nearest hostile living target within 26m
     let closestTarget: PlayerSchemaType | null = null;
     let closestDist = 26;
-    this.state.players.forEach((other) => {
-      if (!other.isAlive || !isHostile(mode, bot, other)) return;
+    for (const other of this.state.players.values()) {
+      if (!other.isAlive || !isHostile(mode, bot, other)) continue;
       const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-      if (d < closestDist && !this.smokeBlocks(bot, other) && hasLineOfSight(bot.x, bot.y + 1.35, bot.z, other.x, other.y + 1.25, other.z, mapId)) {
+      if (d < closestDist && !this.smokeBlocks(bot, other)
+        && hasLineOfSight(bot.x, bot.y + 1.35, bot.z, other.x, other.y + 1.25, other.z, mapId)) {
         closestDist = d;
         closestTarget = other;
       }
-    });
+    }
+    if (closestTarget) {
+      tactics.remember(closestTarget, false, 1.25);
+    }
+    const wp = layout.waypoints[brain.waypointIndex % layout.waypoints.length];
+    const move = tactics.update(dt, bot, brain.route?.steps[0] ?? wp, walls, clouds,
+      bot.health, (this.magazines.get(bot.id)?.reloadRemainingMs ?? 0) / 1000, !!closestTarget, urgent);
+    if (urgent && objective) {
+      navigate(mapId, bot, brain, objective, 4.4 * dt);
+    } else if (move) {
+      brain.route = undefined;
+      const dx = move.x - bot.x, dz = move.z - bot.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.05 && move.kind !== 'hold') {
+        const step = Math.min(1, 4.4 * dt / d);
+        strafe(mapId, bot, bot.x + dx * step, bot.z + dz * step);
+        bot.rotY = Math.atan2(dx, dz);
+      } else if (tactics.lastThreatPos) {
+        bot.rotY = Math.atan2(tactics.lastThreatPos.x - bot.x, tactics.lastThreatPos.z - bot.z);
+      }
+    }
 
     if (closestTarget) {
-      const target = closestTarget as PlayerSchemaType;
+      const target = closestTarget;
       const dx = target.x - bot.x;
       const dz = target.z - bot.z;
       bot.rotY = Math.atan2(dx, dz);
 
-      // Gentle tactical strafe
-      const rightX = Math.cos(bot.rotY);
-      const rightZ = -Math.sin(bot.rotY);
-      const strafeSpeed = Math.sin(Date.now() * 0.002 + bot.x) * 2.2;
-      strafe(mapId, bot, bot.x + rightX * strafeSpeed * dt, bot.z + rightZ * strafeSpeed * dt);
-      brain.route = undefined;
+      if (!move && !urgent) {
+        const speed = Math.sin(Date.now() * 0.002 + bot.x) * 2.2;
+        const x = bot.x + Math.cos(bot.rotY) * speed * dt;
+        const z = bot.z - Math.sin(bot.rotY) * speed * dt;
+        if (!clouds.size || (smokeSafe(bot, { x, z }, clouds)
+          && !smokeBetween(clouds, 2.3, x, bot.y + 1.35, z, target.x, target.y + 1.25, target.z)
+          && hasLineOfSight(x, bot.y + 1.35, z, target.x, target.y + 1.25, target.z, mapId))) {
+          strafe(mapId, bot, x, z);
+        }
+        brain.route = undefined;
+      }
 
       brain.fireCooldownMs -= dt * 1000;
       if (brain.fireCooldownMs <= 0) {
+        // A step can cross a smoke or wall edge between acquisition and firing.
+        if (this.smokeBlocks(bot, target) ||
+          !hasLineOfSight(bot.x, bot.y + 1.35, bot.z, target.x, target.y + 1.25, target.z, mapId)) return;
         brain.fireCooldownMs = 420 + Math.random() * 320;
         const mag = this.magazine(bot);
         if (mag.reloadRemainingMs > 0) return;
         if (mag.ammoInMag <= 0) return;
-        mag.ammoInMag--;
-        if (mag.ammoInMag === 0) beginReload(mag);
         const hitRoll = Math.random();
         const hit = hitRoll < 0.36;
         const zone = hitRoll < 0.06 ? 'head' : 'body';
+        const endX = target.x + (hit ? 0 : (Math.random() - 0.5) * 1.4);
+        const endY = target.y + 1.25 + (hit ? 0 : (Math.random() - 0.5) * 0.8);
+        const endZ = target.z + (hit ? 0 : (Math.random() - 0.5) * 1.4);
+        if (clouds.size && ((hit && zone === 'head' && this.smokeBlocks(bot, target, 1.7))
+          || smokeBetween(clouds, 2.3, bot.x, bot.y + 1.35, bot.z, endX, endY, endZ))) return;
+        mag.ammoInMag--;
+        if (mag.ammoInMag === 0) beginReload(mag);
 
         this.broadcast('remote_fire', {
           shooterId: bot.id,
@@ -1852,9 +1935,7 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
           muzzleX: bot.x,
           muzzleY: bot.y + 1.35,
           muzzleZ: bot.z,
-          endX: target.x + (hit ? 0 : (Math.random() - 0.5) * 1.4),
-          endY: target.y + 1.25 + (hit ? 0 : (Math.random() - 0.5) * 0.8),
-          endZ: target.z + (hit ? 0 : (Math.random() - 0.5) * 1.4),
+          endX, endY, endZ,
         });
 
         if (hit) {
@@ -1876,35 +1957,13 @@ export class MatchRoom extends Room<{ state: MatchStateType }> {
       return;
     }
 
-    // Bomb objective navigation when no enemy is engaged
-    if (mode === 'bomb') {
-      if (bot.team === 'blue' && this.state.bombPhase === 'unplanted' && this.state.bombCarrierId === bot.id) {
-        const site = layout.bombSites[bot.id.charCodeAt(bot.id.length - 1) % layout.bombSites.length];
-        const sdx = site.x - bot.x;
-        const sdz = site.z - bot.z;
-        const sdist = Math.hypot(sdx, sdz);
-        if (sdist <= site.radius) return;
-        navigate(mapId, bot, brain, site, 4.4 * dt);
-        return;
-      }
-
-      if (bot.team === 'red' && this.state.bombPhase === 'planted') {
-        const bdx = this.state.bombX - bot.x;
-        const bdz = this.state.bombZ - bot.z;
-        const bdist = Math.hypot(bdx, bdz);
-        if (bdist <= BOMB_SITE_RADIUS) return;
-        navigate(mapId, bot, brain, { x: this.state.bombX, z: this.state.bombZ }, 4.4 * dt);
-        return;
-      }
-    }
-
-    // Patrol waypoints
-    const wp = layout.waypoints[brain.waypointIndex % layout.waypoints.length];
+    if (move || urgent) return;
     const dx = wp.x - bot.x;
     const dz = wp.z - bot.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 1.2) {
-      brain.waypointIndex = Math.floor(Math.random() * layout.waypoints.length);
+      const lane = tactics.laneIndex(bot, layout.waypoints, walls, objective);
+      if (lane >= 0) brain.waypointIndex = lane;
       return;
     }
 
