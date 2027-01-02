@@ -49,7 +49,6 @@ interface RemoteAvatar {
   targetPos: Vector3;
   targetRotY: number;
   targetPitch: number;
-  walkPhase: number;
   prevPos: Vector3;
   isAlive: boolean;
   weaponId: WeaponId;
@@ -183,6 +182,11 @@ export class RemotePlayerRenderer {
       avatar.targetPos.set(p.x, p.y, p.z);
       avatar.targetRotY = p.rotY;
       avatar.targetPitch = Math.max(-0.65, Math.min(0.65, p.pitch));
+      if (!avatar.isAlive && p.isAlive) {
+        avatar.rig.motion.reset();
+        avatar.muzzleFlashTimer = 0;
+        avatar.muzzleFlash.isVisible = false;
+      }
       avatar.isAlive = p.isAlive;
       avatar.targetStance = p.stance ?? 'stand';
       avatar.headMesh.isPickable = p.isAlive;
@@ -286,6 +290,7 @@ export class RemotePlayerRenderer {
     const avatar = this.avatars.get(evt.shooterId);
     this.fireStartScratch.set(evt.muzzleX, evt.muzzleY, evt.muzzleZ);
     if (avatar && avatar.isAlive) {
+      avatar.rig.motion.fire();
       avatar.muzzleFlash.isVisible = true;
       avatar.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
       const flashScale = (0.82 + Math.random() * 0.44) * feel.muzzleScale;
@@ -309,7 +314,7 @@ export class RemotePlayerRenderer {
   }
 
   public update(dt: number): void {
-    const clampedDt = Math.min(dt, 0.05);
+    const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.05)) : 0;
     const posBlend = 1 - Math.exp(-15 * clampedDt);
     const rotBlend = 1 - Math.exp(-16 * clampedDt);
 
@@ -324,50 +329,15 @@ export class RemotePlayerRenderer {
 
       avatar.root.rotation.y = this.lerpAngle(avatar.root.rotation.y, avatar.targetRotY, rotBlend);
 
-      if (!avatar.isAlive) {
-        avatar.pivot.rotation.x = Math.min(Math.PI * 0.47, avatar.pivot.rotation.x + clampedDt * 8.5);
-        avatar.pivot.rotation.z += (0.24 - avatar.pivot.rotation.z) * Math.min(1, clampedDt * 8);
-        avatar.pivot.position.y = Math.max(-0.08, avatar.pivot.position.y - clampedDt * 0.6);
-        avatar.legLPivot.rotation.x += (-0.35 - avatar.legLPivot.rotation.x) * Math.min(1, clampedDt * 10);
-        avatar.legRPivot.rotation.x += (0.25 - avatar.legRPivot.rotation.x) * Math.min(1, clampedDt * 10);
-      } else {
-        const stance = avatar.targetStance;
-        const targetPivotY = stance === 'slide' ? -0.42 : stance === 'crouch' ? -0.24 : 0;
-        const targetPivotRotX = stance === 'slide' ? -0.44 : stance === 'crouch' ? 0.08 : 0;
-        const postureLerp = 1 - Math.exp(-14 * clampedDt);
-        avatar.pivot.rotation.x += (targetPivotRotX - avatar.pivot.rotation.x) * postureLerp;
-        avatar.pivot.rotation.z *= Math.exp(-12 * clampedDt);
-        avatar.pivot.position.y += (targetPivotY - avatar.pivot.position.y) * postureLerp;
-        avatar.upperBodyPivot.rotation.x += (avatar.targetPitch - avatar.upperBodyPivot.rotation.x) * rotBlend;
-
-        const moveSpeed =
-          Math.hypot(avatar.root.position.x - avatar.prevPos.x, avatar.root.position.z - avatar.prevPos.z) /
-          Math.max(0.001, clampedDt);
-
-        if (stance === 'slide') {
-          const slideLerp = 1 - Math.exp(-16 * clampedDt);
-          avatar.legLPivot.rotation.x += (-1.05 - avatar.legLPivot.rotation.x) * slideLerp;
-          avatar.legRPivot.rotation.x += (0.72 - avatar.legRPivot.rotation.x) * slideLerp;
-          avatar.upperBodyPivot.position.y += (0.76 - avatar.upperBodyPivot.position.y) * slideLerp;
-        } else if (stance === 'crouch') {
-          const crouchLerp = 1 - Math.exp(-12 * clampedDt);
-          const crouchWalk = moveSpeed > 0.25 ? Math.sin((avatar.walkPhase += clampedDt * 8)) * 0.24 : 0;
-          avatar.legLPivot.rotation.x += (-0.52 + crouchWalk - avatar.legLPivot.rotation.x) * crouchLerp;
-          avatar.legRPivot.rotation.x += (0.42 - crouchWalk - avatar.legRPivot.rotation.x) * crouchLerp;
-          avatar.upperBodyPivot.position.y += (0.78 - avatar.upperBodyPivot.position.y) * crouchLerp;
-        } else if (moveSpeed > 0.35) {
-          avatar.walkPhase += clampedDt * Math.min(14, moveSpeed * 2.15);
-          const swing = Math.sin(avatar.walkPhase) * Math.min(0.62, moveSpeed * 0.12);
-          avatar.legLPivot.rotation.x = swing;
-          avatar.legRPivot.rotation.x = -swing;
-          avatar.upperBodyPivot.position.y = 0.8 + Math.abs(Math.cos(avatar.walkPhase)) * 0.032;
-        } else {
-          const settle = 1 - Math.exp(-12 * clampedDt);
-          avatar.legLPivot.rotation.x += (0 - avatar.legLPivot.rotation.x) * settle;
-          avatar.legRPivot.rotation.x += (0 - avatar.legRPivot.rotation.x) * settle;
-          avatar.upperBodyPivot.position.y += (0.8 - avatar.upperBodyPivot.position.y) * settle;
-        }
-      }
+      const dx = avatar.root.position.x - avatar.prevPos.x;
+      const dz = avatar.root.position.z - avatar.prevPos.z;
+      const speed = Math.hypot(dx, dz) / Math.max(0.001, clampedDt);
+      const yaw = avatar.root.rotation.y;
+      const lateral = (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / Math.max(0.001, speed * clampedDt);
+      const currentPitch = avatar.upperBodyPivot.rotation.x;
+      const pitch = currentPitch + (avatar.targetPitch - currentPitch) * rotBlend;
+      // Reload state is owner-only. Never infer other players' ammo from tracers.
+      avatar.rig.motion.update(clampedDt, speed, avatar.targetStance, pitch, avatar.isAlive, 0, 1, lateral);
 
       if (avatar.muzzleFlashTimer > 0) {
         avatar.muzzleFlashTimer = Math.max(0, avatar.muzzleFlashTimer - clampedDt);
@@ -461,7 +431,6 @@ export class RemotePlayerRenderer {
       targetPos: new Vector3(p.x, p.y, p.z),
       targetRotY: p.rotY,
       targetPitch: p.pitch,
-      walkPhase: 0,
       prevPos: new Vector3(p.x, p.y, p.z),
       isAlive: p.isAlive,
       weaponId: p.weaponId,

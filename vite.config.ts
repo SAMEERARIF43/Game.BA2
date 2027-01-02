@@ -4,10 +4,15 @@ import path from 'path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import {defineConfig, loadEnv} from 'vite';
+import { isModelUrl, modelManifest } from './src/game/assetManifest.ts';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
+    // Omit the loader graph (including its extra core codecs) for procedural-only builds.
+    define: {
+      'import.meta.env.GLB_ENABLED': JSON.stringify(Object.values(modelManifest).some(m => isModelUrl(m.glbUrl))),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -44,6 +49,7 @@ export default defineConfig(({ mode }) => {
               return 'vendor-ui';
             }
             if (!id.includes('node_modules')) return undefined;
+            if (id.includes('@babylonjs/loaders/')) return undefined;
             if (id.includes('@babylonjs')) {
               return 'babylon';
             }

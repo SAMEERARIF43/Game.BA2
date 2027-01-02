@@ -12,6 +12,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import {
+  type OperatorRig,
   OperatorPalette,
   buildOperatorRig,
   createOperatorPalette,
@@ -94,7 +95,7 @@ interface BotAgent {
   spawnProtection: number;
   yaw: number;
   aimPitch: number;
-  walkPhase: number;
+  motion: OperatorRig['motion'];
   prevPos: Vector3;
   movementScratch: Vector3;
   directionScratch: Vector3;
@@ -666,11 +667,7 @@ export class BotManager {
       }
 
       if (!bot.isAlive) {
-        bot.pivot.rotation.x = Math.min(Math.PI * 0.47, bot.pivot.rotation.x + clampedDt * 8.5);
-        bot.pivot.rotation.z = this.lerp(bot.pivot.rotation.z, bot.deathRollDir * 0.26, clampedDt * 8);
-        bot.pivot.position.y = Math.max(-0.08, bot.pivot.position.y - clampedDt * 0.6);
-        bot.legLPivot.rotation.x = this.lerp(bot.legLPivot.rotation.x, -0.35, clampedDt * 10);
-        bot.legRPivot.rotation.x = this.lerp(bot.legRPivot.rotation.x, 0.28, clampedDt * 10);
+        bot.motion.update(clampedDt, 0, 'stand', 0, false, 0, bot.deathRollDir);
         if (this.gameMode === 'bomb') {
           this.match.setParticipantAlive(bot.id, false, 0);
           continue;
@@ -704,19 +701,6 @@ export class BotManager {
     const dz = bot.root.position.z - bot.prevPos.z;
     const moveSpeed = Math.hypot(dx, dz) / Math.max(0.001, dt);
 
-    if (moveSpeed > 0.35) {
-      bot.walkPhase += dt * Math.min(14, moveSpeed * 2.15);
-      const swing = Math.sin(bot.walkPhase) * Math.min(0.62, moveSpeed * 0.12);
-      bot.legLPivot.rotation.x = swing;
-      bot.legRPivot.rotation.x = -swing;
-      bot.upperBodyPivot.position.y = 0.8 + Math.abs(Math.cos(bot.walkPhase)) * 0.032;
-    } else {
-      const settle = 1 - Math.exp(-12 * dt);
-      bot.legLPivot.rotation.x += (0 - bot.legLPivot.rotation.x) * settle;
-      bot.legRPivot.rotation.x += (0 - bot.legRPivot.rotation.x) * settle;
-      bot.upperBodyPivot.position.y += (0.8 - bot.upperBodyPivot.position.y) * settle;
-    }
-
     let desiredPitch = 0;
     if (bot.targetEnemyPos) {
       const flatDist = Math.max(
@@ -727,7 +711,8 @@ export class BotManager {
       desiredPitch = Math.max(-0.55, Math.min(0.55, -Math.atan2(dy, flatDist)));
     }
     bot.aimPitch += (desiredPitch - bot.aimPitch) * (1 - Math.exp(-10 * dt));
-    bot.upperBodyPivot.rotation.x = bot.aimPitch;
+    const lateral = (dx * Math.cos(bot.yaw) - dz * Math.sin(bot.yaw)) / Math.max(0.001, dt * moveSpeed);
+    bot.motion.update(dt, moveSpeed, 'stand', bot.aimPitch, true, bot.reload / bot.weapon.reloadTimeSec, 1, lateral);
   }
 
   private chooseLane(bot: BotAgent, objective?: Point): void {
@@ -1148,6 +1133,7 @@ export class BotManager {
     const flashScale = 0.8 + Math.random() * 0.45;
     bot.muzzleFlash.scaling.setAll(flashScale);
     bot.muzzleFlashTimer = 0.045;
+    bot.motion.fire();
     this.spawnBotTracer(muzzleWorld, endPoint, bot.team);
 
     if (!pick?.hit || !pick.pickedMesh) return true;
@@ -1210,11 +1196,9 @@ export class BotManager {
     const groundY = this.sampleGroundY(null, spawn.x, spawn.y + 1.0, spawn.z) ?? 0;
     bot.root.position.set(spawn.x, groundY, spawn.z);
     bot.prevPos.copyFrom(bot.root.position);
-    bot.pivot.rotation.set(0, 0, 0);
-    bot.pivot.position.set(0, 0, 0);
-    bot.legLPivot.rotation.x = 0;
-    bot.legRPivot.rotation.x = 0;
-    bot.upperBodyPivot.rotation.x = 0;
+    bot.motion.reset();
+    bot.muzzleFlash.isVisible = false;
+    bot.muzzleFlashTimer = 0;
     bot.aimPitch = 0;
     bot.hp = bot.maxHp;
     bot.isAlive = true;
@@ -1328,7 +1312,7 @@ export class BotManager {
       spawnProtection: 1.0,
       yaw,
       aimPitch: 0,
-      walkPhase: 0,
+      motion: rig.motion,
       prevPos: rig.root.position.clone(),
       movementScratch: new Vector3(),
       directionScratch: new Vector3(),

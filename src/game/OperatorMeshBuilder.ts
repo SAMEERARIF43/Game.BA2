@@ -21,6 +21,7 @@ import {
 import { normalizeCharacterId } from './loadoutRules';
 import { TeamId } from '../maps/types';
 import { applyProceduralSurfaceToMaterial } from './proceduralTextures';
+import { buildOperatorVisual, type OperatorMotion } from './OperatorRig';
 
 export interface OperatorPalette {
   gearMat: PBRMaterial;
@@ -30,11 +31,8 @@ export interface OperatorPalette {
   woodMat: PBRMaterial;
   odMat: PBRMaterial;
   bladeMat: PBRMaterial;
-  skinLightMat: PBRMaterial;
-  skinTanMat: PBRMaterial;
-  hairDarkMat: PBRMaterial;
-  hairAuburnMat: PBRMaterial;
-  hoodClothMat: PBRMaterial;
+  shellMat: PBRMaterial;
+  charmMaterial: (id: KnifeCharmId) => PBRMaterial;
   heavyArmorMat: PBRMaterial;
   shellAccentMat: PBRMaterial;
   visorMat: StandardMaterial;
@@ -46,6 +44,7 @@ export interface OperatorPalette {
 }
 
 export interface OperatorRig {
+  motion: OperatorMotion;
   characterId: CharacterId;
   root: TransformNode;
   pivot: TransformNode;
@@ -191,37 +190,24 @@ export function createOperatorPalette(
     })
   );
 
-  const skinLightMat = track(new PBRMaterial(`${prefix}_skinLight`, scene));
-  skinLightMat.albedoColor = Color3.FromHexString('#d6a88a');
-  skinLightMat.metallic = 0.02;
-  skinLightMat.roughness = 0.68;
-
-  const skinTanMat = track(new PBRMaterial(`${prefix}_skinTan`, scene));
-  skinTanMat.albedoColor = Color3.FromHexString('#b98362');
-  skinTanMat.metallic = 0.02;
-  skinTanMat.roughness = 0.7;
-
-  const hairDarkMat = track(new PBRMaterial(`${prefix}_hairDark`, scene));
-  hairDarkMat.albedoColor = Color3.FromHexString('#17191e');
-  hairDarkMat.metallic = 0.08;
-  hairDarkMat.roughness = 0.66;
-
-  const hairAuburnMat = track(new PBRMaterial(`${prefix}_hairAuburn`, scene));
-  hairAuburnMat.albedoColor = Color3.FromHexString('#42261c');
-  hairAuburnMat.metallic = 0.1;
-  hairAuburnMat.roughness = 0.54;
-
-  const hoodClothMat = track(new PBRMaterial(`${prefix}_hoodCloth`, scene));
-  trackTex(
-    applyProceduralSurfaceToMaterial(scene, hoodClothMat, `${prefix}_hoodTex`, 'tacticalFabric', {
-      size: 128,
-      baseHex: '#2b3930',
-      accentHex: '#19221c',
-      uScale: 2,
-      vScale: 2,
-      bumpLevel: 0.8,
-    })
-  );
+  const shellMat = track(new PBRMaterial(`${prefix}_shell`, scene));
+  shellMat.metallic = 0.16;
+  shellMat.roughness = 0.62;
+  shellMat.emissiveColor = new Color3(0.009, 0.012, 0.015);
+  shellMat.bumpTexture = plateMat.bumpTexture;
+  const charms = new Map<KnifeCharmId, PBRMaterial>();
+  const charmMaterial = (key: KnifeCharmId) => {
+    const existing = charms.get(key);
+    if (existing) return existing;
+    const cfg = KNIFE_CHARMS[key];
+    const mat = track(new PBRMaterial(`${prefix}_charm_${key}`, scene));
+    mat.albedoColor = Color3.FromHexString(cfg.accentHex);
+    mat.metallic = cfg.metallic;
+    mat.roughness = cfg.roughness;
+    if (cfg.emissiveHex) mat.emissiveColor = Color3.FromHexString(cfg.emissiveHex);
+    charms.set(key, mat);
+    return mat;
+  };
 
   const heavyArmorMat = track(new PBRMaterial(`${prefix}_heavyArmor`, scene));
   trackTex(
@@ -268,7 +254,8 @@ export function createOperatorPalette(
   redDotMat.emissiveColor = new Color3(1.9, 0.18, 0.15);
 
   const scopeLensMat = track(new PBRMaterial(`${prefix}_lens`, scene));
-  scopeLensMat.albedoColor = new Color3(0.08, 0.26, 0.34);
+  scopeLensMat.albedoColor = new Color3(0.06, 0.07, 0.09);
+  scopeLensMat.emissiveColor = beaconMat.emissiveColor.scale(0.36);
   scopeLensMat.metallic = 0.18;
   scopeLensMat.roughness = 0.05;
   scopeLensMat.environmentIntensity = 1.55;
@@ -284,11 +271,8 @@ export function createOperatorPalette(
     woodMat,
     odMat,
     bladeMat,
-    skinLightMat,
-    skinTanMat,
-    hairDarkMat,
-    hairAuburnMat,
-    hoodClothMat,
+    shellMat,
+    charmMaterial,
     heavyArmorMat,
     shellAccentMat,
     visorMat,
@@ -323,6 +307,7 @@ export function updateOperatorPaletteTeamColor(palette: OperatorPalette, hex: st
       base.b * 1.65 + 0.08
     );
     palette.shellAccentMat.albedoColor = base;
+    palette.scopeLensMat.emissiveColor = palette.beaconMat.emissiveColor.scale(0.36);
   } catch {
     // Ignore malformed hex color
   }
@@ -345,6 +330,7 @@ export interface CreateOperatorRigOptions {
     team: TeamId;
   };
   renderingGroupId?: number;
+  menu?: boolean;
 }
 
 export function buildOperatorRig(
@@ -435,93 +421,6 @@ export function buildOperatorRig(
     return m;
   };
 
-  // Character proportion modifiers (decorative only; authoritative hitboxes remain fixed)
-  const legHipX =
-    characterId === 'vanguard' ? 0.125 : characterId === 'breacher' ? 0.15 : 0.14;
-  const thighWidth =
-    characterId === 'vanguard' ? 0.155 : characterId === 'breacher' ? 0.215 : 0.185;
-  const shinWidth =
-    characterId === 'vanguard' ? 0.145 : characterId === 'breacher' ? 0.195 : 0.172;
-  const legMatPrimary =
-    characterId === 'marksman'
-      ? palette.hoodClothMat
-      : characterId === 'breacher'
-        ? palette.heavyArmorMat
-        : palette.gearMat;
-
-  // --- Articulated Legs (Thigh, Thigh Holster, Knee Pad, Shin Gaiter, Boot) ---
-  const buildLeg = (side: -1 | 1): TransformNode => {
-    const sideLabel = side < 0 ? 'L' : 'R';
-    const legPivot = new TransformNode(`op_leg${sideLabel}_${id}`, scene);
-    legPivot.parent = pivot;
-    legPivot.position.set(side * legHipX, 0.78, 0);
-
-    addDecorBox(
-      legPivot,
-      `op_thigh_${sideLabel}_${id}`,
-      { width: thighWidth, height: 0.34, depth: thighWidth + 0.02 },
-      new Vector3(0, -0.17, 0),
-      legMatPrimary
-    );
-    addDecorBox(
-      legPivot,
-      `op_thighPouch_${sideLabel}_${id}`,
-      {
-        width: characterId === 'breacher' ? 0.055 : 0.04,
-        height: characterId === 'vanguard' ? 0.13 : 0.16,
-        depth: 0.12,
-      },
-      new Vector3(side * (thighWidth * 0.5 + 0.02), -0.2, 0.01),
-      characterId === 'breacher' ? palette.plateMat : palette.plateMat
-    );
-    addDecorBox(
-      legPivot,
-      `op_knee_${sideLabel}_${id}`,
-      {
-        width: shinWidth * 0.94,
-        height: characterId === 'breacher' ? 0.13 : 0.105,
-        depth: characterId === 'breacher' ? 0.08 : 0.06,
-      },
-      new Vector3(0, -0.35, shinWidth * 0.5 + 0.008),
-      characterId === 'breacher' ? palette.heavyArmorMat : palette.plateMat
-    );
-    addDecorBox(
-      legPivot,
-      `op_shin_${sideLabel}_${id}`,
-      { width: shinWidth, height: 0.29, depth: shinWidth + 0.02 },
-      new Vector3(0, -0.51, 0),
-      legMatPrimary
-    );
-    if (characterId === 'breacher') {
-      addDecorBox(
-        legPivot,
-        `op_greave_${sideLabel}_${id}`,
-        { width: shinWidth + 0.02, height: 0.22, depth: 0.045 },
-        new Vector3(0, -0.52, shinWidth * 0.52),
-        palette.heavyArmorMat
-      );
-    }
-    addDecorBox(
-      legPivot,
-      `op_boot_${sideLabel}_${id}`,
-      { width: shinWidth + 0.02, height: 0.125, depth: characterId === 'vanguard' ? 0.25 : 0.28 },
-      new Vector3(0, -0.71, 0.035),
-      palette.plateMat
-    );
-    addDecorBox(
-      legPivot,
-      `op_sole_${sideLabel}_${id}`,
-      { width: shinWidth + 0.028, height: 0.035, depth: characterId === 'vanguard' ? 0.26 : 0.29 },
-      new Vector3(0, -0.768, 0.038),
-      palette.gunMat
-    );
-    return legPivot;
-  };
-
-  const legLPivot = buildLeg(-1);
-  const legRPivot = buildLeg(1);
-
-  // --- Upper Body Pivot (exact y = 0.80 to match server hit-validation & existing locomotion) ---
   const upperBodyPivot = new TransformNode(`op_upper_${id}`, scene);
   upperBodyPivot.parent = pivot;
   upperBodyPivot.position.set(0, 0.8, 0);
@@ -536,6 +435,7 @@ export function buildOperatorRig(
   bodyMesh.parent = upperBodyPivot;
   bodyMesh.material = bodyMat;
   bodyMesh.isPickable = pickableHitboxes;
+  bodyMesh.visibility = 0;
   bodyMesh.checkCollisions = false;
   bodyMesh.renderingGroupId = group;
   if (opts.hitboxMetadata) {
@@ -545,356 +445,6 @@ export function buildOperatorRig(
     };
   }
 
-  // Decorative shoulder plates and collar add silhouette depth without changing
-  // the authoritative body/head hitboxes used by combat validation.
-  for (const side of [-1, 1] as const) {
-    addDecorBox(
-      upperBodyPivot,
-      `op_shoulder_${side < 0 ? 'L' : 'R'}_${id}`,
-      { width: 0.18, height: 0.08, depth: 0.22 },
-      new Vector3(side * 0.31, 0.62, 0.02),
-      characterId === 'breacher' ? palette.heavyArmorMat : palette.plateMat,
-      new Vector3(0, side * 0.08, side * 0.12)
-    );
-  }
-  addDecorBox(
-    upperBodyPivot,
-    `op_collar_${id}`,
-    { width: 0.28, height: 0.065, depth: 0.22 },
-    new Vector3(0, 0.69, 0.02),
-    palette.plateMat
-  );
-
-  // Archetype-Tuned Belt & Waist Rig
-  const beltWidth =
-    characterId === 'vanguard' ? 0.46 : characterId === 'breacher' ? 0.58 : 0.54;
-  addDecorBox(
-    upperBodyPivot,
-    `op_belt_${id}`,
-    { width: beltWidth, height: 0.082, depth: characterId === 'vanguard' ? 0.3 : 0.33 },
-    new Vector3(0, 0.04, 0),
-    palette.plateMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_buckle_${id}`,
-    { width: 0.1, height: 0.06, depth: 0.03 },
-    new Vector3(0, 0.04, characterId === 'vanguard' ? 0.16 : 0.175),
-    palette.gunLightMat
-  );
-
-  // Archetype-Specific Torso Carrier, Pouches, Shoulder Armor & IFF Beacons
-  const vestWidth =
-    characterId === 'vanguard' ? 0.41 : characterId === 'breacher' ? 0.55 : 0.48;
-  const vestDepth =
-    characterId === 'vanguard' ? 0.31 : characterId === 'breacher' ? 0.38 : 0.34;
-  const vestMat =
-    characterId === 'breacher'
-      ? palette.heavyArmorMat
-      : characterId === 'marksman'
-        ? palette.odMat
-        : palette.plateMat;
-
-  addDecorBox(
-    upperBodyPivot,
-    `op_vest_${id}`,
-    { width: vestWidth, height: characterId === 'vanguard' ? 0.39 : 0.45, depth: vestDepth },
-    new Vector3(0, characterId === 'vanguard' ? 0.43 : 0.41, 0),
-    vestMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_plateF_${id}`,
-    {
-      width: vestWidth * 0.78,
-      height: characterId === 'breacher' ? 0.36 : 0.31,
-      depth: characterId === 'breacher' ? 0.065 : 0.045,
-    },
-    new Vector3(0, 0.45, vestDepth * 0.5 + 0.015),
-    characterId === 'breacher' ? palette.plateMat : palette.gearMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_iffChest_${id}`,
-    { width: vestWidth * 0.62, height: 0.04, depth: 0.02 },
-    new Vector3(0, 0.56, vestDepth * 0.5 + 0.042),
-    palette.beaconMat
-  );
-
-  // Chest Mag Pouches / Shell Bandolier + Brass/Flap Detailing
-  if (characterId === 'breacher') {
-    for (let sx = -0.14; sx <= 0.141; sx += 0.056) {
-      addDecorCyl(
-        upperBodyPivot,
-        `op_shellLoop_${id}_${sx.toFixed(2)}`,
-        0.078,
-        0.028,
-        new Vector3(sx, 0.31, vestDepth * 0.5 + 0.045),
-        palette.shellAccentMat
-      );
-      addDecorCyl(
-        upperBodyPivot,
-        `op_shellBrass_${id}_${sx.toFixed(2)}`,
-        0.02,
-        0.03,
-        new Vector3(sx, 0.275, vestDepth * 0.5 + 0.045),
-        palette.gunLightMat
-      );
-    }
-    addDecorBox(
-      upperBodyPivot,
-      `op_pelvisPlate_${id}`,
-      { width: 0.34, height: 0.16, depth: 0.055 },
-      new Vector3(0, 0.09, vestDepth * 0.5 + 0.025),
-      palette.heavyArmorMat,
-      new Vector3(-0.08, 0, 0)
-    );
-  } else if (characterId === 'vanguard') {
-    for (const mx of [-0.09, 0.09]) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_smgPouch_${id}_${mx}`,
-        { width: 0.06, height: 0.145, depth: 0.042 },
-        new Vector3(mx, 0.29, vestDepth * 0.5 + 0.025),
-        palette.plateMat,
-        new Vector3(0, 0, mx < 0 ? 0.14 : -0.14)
-      );
-      addDecorBox(
-        upperBodyPivot,
-        `op_harness_${id}_${mx}`,
-        { width: 0.042, height: 0.28, depth: 0.022 },
-        new Vector3(mx * 1.15, 0.52, vestDepth * 0.5 + 0.022),
-        palette.gearMat,
-        new Vector3(0, 0, mx < 0 ? -0.22 : 0.22)
-      );
-    }
-  } else {
-    for (const mx of [-0.11, 0, 0.11]) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_magPouch_${id}_${mx}`,
-        { width: 0.082, height: 0.135, depth: 0.05 },
-        new Vector3(mx, 0.28, vestDepth * 0.5 + 0.025),
-        palette.plateMat
-      );
-      addDecorBox(
-        upperBodyPivot,
-        `op_pouchFlap_${id}_${mx}`,
-        { width: 0.078, height: 0.036, depth: 0.056 },
-        new Vector3(mx, 0.335, vestDepth * 0.5 + 0.028),
-        palette.gearMat
-      );
-    }
-  }
-
-  // Rear Pack + Team IFF Bar
-  addDecorBox(
-    upperBodyPivot,
-    `op_backPack_${id}`,
-    {
-      width: characterId === 'vanguard' ? 0.28 : characterId === 'breacher' ? 0.4 : 0.35,
-      height: characterId === 'vanguard' ? 0.3 : 0.36,
-      depth: characterId === 'breacher' ? 0.14 : 0.11,
-    },
-    new Vector3(0, 0.43, -(vestDepth * 0.5 + 0.045)),
-    characterId === 'marksman' ? palette.hoodClothMat : palette.gearMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_iffBack_${id}`,
-    { width: 0.26, height: 0.042, depth: 0.02 },
-    new Vector3(0, 0.55, -(vestDepth * 0.5 + 0.105)),
-    palette.beaconMat
-  );
-
-  // Archetype-specific upper body & silhouette additions
-  if (characterId === 'assault') {
-    // Tactical scarf collar + comms whip antenna + shoulder mic clip
-    addDecorBox(
-      upperBodyPivot,
-      `op_scarf_${id}`,
-      { width: 0.33, height: 0.095, depth: 0.29 },
-      new Vector3(0, 0.72, 0.01),
-      palette.hoodClothMat
-    );
-    addDecorCyl(
-      upperBodyPivot,
-      `op_antenna_${id}`,
-      0.28,
-      0.014,
-      new Vector3(-0.14, 0.73, -0.19),
-      palette.gunMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_micClip_${id}`,
-      { width: 0.05, height: 0.07, depth: 0.035 },
-      new Vector3(-0.15, 0.57, vestDepth * 0.5 + 0.038),
-      palette.gunLightMat
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_shoulderArmor_${id}_${side}`,
-        { width: 0.13, height: 0.16, depth: 0.24 },
-        new Vector3(side * 0.35, 0.66, 0.02),
-        palette.plateMat,
-        new Vector3(0, 0, side * -0.12)
-      );
-      addDecorBox(
-        upperBodyPivot,
-        `op_shoulderStrap_${id}_${side}`,
-        { width: 0.038, height: 0.22, depth: 0.035 },
-        new Vector3(side * 0.18, 0.58, vestDepth * 0.5 + 0.052),
-        palette.gunMat,
-        new Vector3(0, 0, side * -0.16)
-      );
-    }
-  } else if (characterId === 'vanguard') {
-    // Light agility collar strap + sleek forearm tac-pad
-    addDecorBox(
-      upperBodyPivot,
-      `op_vCollar_${id}`,
-      { width: 0.27, height: 0.06, depth: 0.25 },
-      new Vector3(0, 0.7, 0),
-      palette.gearMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_wristPad_${id}`,
-      { width: 0.075, height: 0.038, depth: 0.11 },
-      new Vector3(-0.04, 0.52, 0.34),
-      palette.visorMat,
-      new Vector3(0.06, 0.78, 0)
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_vPlate_${id}_${side}`,
-        { width: 0.095, height: 0.18, depth: 0.045 },
-        new Vector3(side * 0.19, 0.49, vestDepth * 0.5 + 0.045),
-        palette.plateMat,
-        new Vector3(0, 0, side * -0.1)
-      );
-      addDecorBox(
-        upperBodyPivot,
-        `op_vVisorRail_${id}_${side}`,
-        { width: 0.018, height: 0.09, depth: 0.052 },
-        new Vector3(side * 0.14, 0.935, 0.176),
-        palette.gunLightMat
-      );
-    }
-  } else if (characterId === 'breacher') {
-    // High heavy ballistic blast collar + breaching battering cylinder on back + armor rivets
-    addDecorBox(
-      upperBodyPivot,
-      `op_gorget_${id}`,
-      { width: 0.41, height: 0.11, depth: 0.34 },
-      new Vector3(0, 0.715, 0),
-      palette.heavyArmorMat
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_breacherCollar_${id}_${side}`,
-        { width: 0.18, height: 0.14, depth: 0.22 },
-        new Vector3(side * 0.22, 0.64, 0.01),
-        palette.heavyArmorMat,
-        new Vector3(0, 0, side * -0.18)
-      );
-    }
-    addDecorCyl(
-      upperBodyPivot,
-      `op_ram_${id}`,
-      0.46,
-      0.085,
-      new Vector3(0.14, 0.46, -0.28),
-      palette.gunMat,
-      new Vector3(0, 0, -0.22)
-    );
-    addDecorCyl(
-      upperBodyPivot,
-      `op_ramHead_${id}`,
-      0.1,
-      0.11,
-      new Vector3(0.09, 0.68, -0.28),
-      palette.gunLightMat,
-      new Vector3(0, 0, -0.22)
-    );
-  } else if (characterId === 'marksman') {
-    // Draped shoulder cowl + ghillie shoulder strips + articulated recon coat-tail panels + spotter optic pack
-    addDecorBox(
-      upperBodyPivot,
-      `op_cowlMantle_${id}`,
-      { width: 0.52, height: 0.11, depth: 0.36 },
-      new Vector3(0, 0.695, -0.02),
-      palette.hoodClothMat
-    );
-    for (const gx of [-0.18, 0.18]) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_ghillieStrip_${id}_${gx}`,
-        { width: 0.14, height: 0.035, depth: 0.38 },
-        new Vector3(gx, 0.72, -0.04),
-        palette.odMat,
-        new Vector3(0.08, 0, gx < 0 ? 0.18 : -0.18)
-      );
-    }
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_coatTail_${id}_${side}`,
-        { width: 0.22, height: 0.52, depth: 0.045 },
-        new Vector3(side * 0.13, -0.19, -0.165),
-        palette.hoodClothMat,
-        new Vector3(0.14, 0, side * 0.06)
-      );
-    }
-    addDecorCyl(
-      upperBodyPivot,
-      `op_spotterMast_${id}`,
-      0.24,
-      0.022,
-      new Vector3(0.14, 0.74, -0.2),
-      palette.odMat
-    );
-  }
-
-  // Sculpted Shoulder Pauldrons & Illuminated Team IFF Beacons
-  const padOffsetX =
-    characterId === 'vanguard' ? 0.29 : characterId === 'breacher' ? 0.39 : 0.34;
-  const padWidth =
-    characterId === 'vanguard' ? 0.115 : characterId === 'breacher' ? 0.205 : 0.155;
-  const padHeight =
-    characterId === 'vanguard' ? 0.145 : characterId === 'breacher' ? 0.225 : 0.19;
-
-  for (const side of [-1, 1] as const) {
-    addDecorBox(
-      upperBodyPivot,
-      `op_pad_${id}_${side}`,
-      { width: padWidth, height: padHeight, depth: characterId === 'breacher' ? 0.29 : 0.23 },
-      new Vector3(side * padOffsetX, 0.6, 0),
-      bodyMat,
-      new Vector3(0, 0, side * -0.14)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_padTrim_${id}_${side}`,
-      { width: padWidth * 0.88, height: 0.042, depth: characterId === 'breacher' ? 0.3 : 0.235 },
-      new Vector3(side * padOffsetX, 0.68, 0),
-      characterId === 'breacher' ? palette.heavyArmorMat : palette.plateMat,
-      new Vector3(0, 0, side * -0.14)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_beacon_${id}_${side}`,
-      { width: 0.04, height: 0.072, depth: 0.16 },
-      new Vector3(side * (padOffsetX + padWidth * 0.52), 0.61, 0),
-      palette.beaconMat
-    );
-  }
-
-  // Exact Head Hitbox (at y = 0.90 on upperBodyPivot -> world 1.70m standing)
   const headMesh = MeshBuilder.CreateBox(
     `op_head_${id}`,
     { width: 0.3, height: 0.3, depth: 0.3 },
@@ -904,6 +454,7 @@ export function buildOperatorRig(
   headMesh.parent = upperBodyPivot;
   headMesh.material = headMat;
   headMesh.isPickable = pickableHitboxes;
+  headMesh.visibility = 0;
   headMesh.checkCollisions = false;
   headMesh.renderingGroupId = group;
   if (opts.hitboxMetadata) {
@@ -913,383 +464,12 @@ export function buildOperatorRig(
     };
   }
 
-  // --- Distinct Archetype Head / Hair / Ponytail / Heavy Helmet / Hood ---
-  if (characterId === 'assault') {
-    // Character 1 (Assault — Guy #1): Rugged cropped dark hair, exposed face brow, boom headset & half-mask
-    addDecorBox(
-      upperBodyPivot,
-      `op_face_${id}`,
-      { width: 0.24, height: 0.125, depth: 0.04 },
-      new Vector3(0, 0.925, 0.145),
-      palette.skinTanMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_hairTop_${id}`,
-      { width: 0.315, height: 0.09, depth: 0.32 },
-      new Vector3(0, 1.03, -0.01),
-      palette.hairDarkMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_hairCrest_${id}`,
-      { width: 0.23, height: 0.05, depth: 0.24 },
-      new Vector3(0, 1.08, 0.03),
-      palette.hairDarkMat,
-      new Vector3(-0.12, 0, 0)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_hairBack_${id}`,
-      { width: 0.29, height: 0.13, depth: 0.06 },
-      new Vector3(0, 0.94, -0.15),
-      palette.hairDarkMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_gogglesBrow_${id}`,
-      { width: 0.26, height: 0.062, depth: 0.055 },
-      new Vector3(0, 0.955, 0.155),
-      palette.visorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_mask_${id}`,
-      { width: 0.255, height: 0.115, depth: 0.055 },
-      new Vector3(0, 0.81, 0.145),
-      palette.gearMat
-    );
-    // Tactical comms headset band + boom mic
-    addDecorBox(
-      upperBodyPivot,
-      `op_headband_${id}`,
-      { width: 0.34, height: 0.032, depth: 0.05 },
-      new Vector3(0, 1.055, 0),
-      palette.gunMat
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_earpro_${id}_${side}`,
-        { width: 0.05, height: 0.11, depth: 0.105 },
-        new Vector3(side * 0.175, 0.9, 0),
-        palette.gunMat
-      );
-    }
-    addDecorBox(
-      upperBodyPivot,
-      `op_boomMic_${id}`,
-      { width: 0.02, height: 0.02, depth: 0.16 },
-      new Vector3(-0.16, 0.84, 0.09),
-      palette.gunLightMat,
-      new Vector3(0.2, 0.35, 0)
-    );
-  } else if (characterId === 'vanguard') {
-    // Character 2 (Vanguard — Girl): Sculpted face, swept bangs, wrap-around visor glasses, tactical cap + articulated high ponytail
-    addDecorBox(
-      upperBodyPivot,
-      `op_face_${id}`,
-      { width: 0.22, height: 0.15, depth: 0.04 },
-      new Vector3(0, 0.905, 0.145),
-      palette.skinLightMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_visor_${id}`,
-      { width: 0.245, height: 0.056, depth: 0.048 },
-      new Vector3(0, 0.935, 0.162),
-      palette.visorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_visorGlint_${id}`,
-      { width: 0.075, height: 0.014, depth: 0.064 },
-      new Vector3(-0.105, 0.932, 0.199),
-      palette.visorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_faceplateReinforcement_${id}`,
-      { width: 0.19, height: 0.045, depth: 0.08 },
-      new Vector3(0, 0.875, 0.205),
-      palette.gunLightMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_capCrown_${id}`,
-      { width: 0.305, height: 0.1, depth: 0.315 },
-      new Vector3(0, 1.025, -0.01),
-      palette.plateMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_capBrim_${id}`,
-      { width: 0.26, height: 0.024, depth: 0.12 },
-      new Vector3(0, 0.99, 0.18),
-      palette.gearMat,
-      new Vector3(0.14, 0, 0)
-    );
-    // Sculpted side hair & fringe + high articulated ponytail
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_hairSide_${id}_${side}`,
-        { width: 0.045, height: 0.16, depth: 0.12 },
-        new Vector3(side * 0.155, 0.905, 0.03),
-        palette.hairAuburnMat
-      );
-      addDecorBox(
-        upperBodyPivot,
-        `op_earpro_${id}_${side}`,
-        { width: 0.042, height: 0.095, depth: 0.09 },
-        new Vector3(side * 0.172, 0.9, -0.01),
-        palette.gunLightMat
-      );
-    }
-    addDecorBox(
-      upperBodyPivot,
-      `op_ponytailBase_${id}`,
-      { width: 0.11, height: 0.11, depth: 0.11 },
-      new Vector3(0, 0.96, -0.185),
-      palette.hairAuburnMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_ponytailMid_${id}`,
-      { width: 0.105, height: 0.21, depth: 0.095 },
-      new Vector3(0, 0.85, -0.255),
-      palette.hairAuburnMat,
-      new Vector3(0.36, 0, 0)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_ponytailTip_${id}`,
-      { width: 0.075, height: 0.16, depth: 0.07 },
-      new Vector3(0, 0.71, -0.305),
-      palette.hairAuburnMat,
-      new Vector3(0.22, 0, 0)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_mask_${id}`,
-      { width: 0.215, height: 0.085, depth: 0.05 },
-      new Vector3(0, 0.815, 0.145),
-      palette.gearMat
-    );
-  } else if (characterId === 'breacher') {
-    // Character 3 (Breacher — Guy #2): Full heavy enclosed ballistic helmet, chin mandible shield & wide glowing visor
-    addDecorBox(
-      upperBodyPivot,
-      `op_helmet_${id}`,
-      { width: 0.37, height: 0.19, depth: 0.38 },
-      new Vector3(0, 1.0, -0.01),
-      palette.heavyArmorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_helmetBrow_${id}`,
-      { width: 0.34, height: 0.06, depth: 0.12 },
-      new Vector3(0, 0.985, 0.155),
-      palette.plateMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_helmetCrown_${id}`,
-      { width: 0.26, height: 0.05, depth: 0.32 },
-      new Vector3(0, 1.09, -0.01),
-      palette.gearMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_helmetNape_${id}`,
-      { width: 0.35, height: 0.13, depth: 0.09 },
-      new Vector3(0, 0.88, -0.165),
-      palette.heavyArmorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_visor_${id}`,
-      { width: 0.29, height: 0.068, depth: 0.06 },
-      new Vector3(0, 0.925, 0.165),
-      palette.visorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_visorGlint_${id}`,
-      { width: 0.075, height: 0.014, depth: 0.064 },
-      new Vector3(-0.105, 0.932, 0.199),
-      palette.visorMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_faceplateReinforcement_${id}`,
-      { width: 0.19, height: 0.045, depth: 0.08 },
-      new Vector3(0, 0.875, 0.205),
-      palette.gunLightMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_mandible_${id}`,
-      { width: 0.32, height: 0.145, depth: 0.14 },
-      new Vector3(0, 0.82, 0.13),
-      palette.heavyArmorMat
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_pod_${id}_${side}`,
-        { width: 0.055, height: 0.13, depth: 0.13 },
-        new Vector3(side * 0.19, 0.91, -0.01),
-        palette.gunMat
-      );
-    }
-  } else {
-    // Character 4 (Marksman): Draped tactical stealth hood/cowl, half respirator & glowing single-eye recon optic
-    addDecorBox(
-      upperBodyPivot,
-      `op_hoodTop_${id}`,
-      { width: 0.365, height: 0.155, depth: 0.395 },
-      new Vector3(0, 1.005, 0.005),
-      palette.hoodClothMat
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_hoodPeak_${id}`,
-      { width: 0.25, height: 0.045, depth: 0.11 },
-      new Vector3(0, 1.035, 0.185),
-      palette.hoodClothMat,
-      new Vector3(0.24, 0, 0)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_hoodBack_${id}`,
-      { width: 0.355, height: 0.25, depth: 0.095 },
-      new Vector3(0, 0.89, -0.16),
-      palette.hoodClothMat
-    );
-    for (const side of [-1, 1] as const) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_hoodSide_${id}_${side}`,
-        { width: 0.052, height: 0.24, depth: 0.32 },
-        new Vector3(side * 0.175, 0.89, 0.01),
-        palette.hoodClothMat
-      );
-    }
-    addDecorBox(
-      upperBodyPivot,
-      `op_faceShadow_${id}`,
-      { width: 0.24, height: 0.13, depth: 0.035 },
-      new Vector3(0, 0.92, 0.145),
-      palette.gearMat
-    );
-    // Asymmetric single-eye glowing rangefinder optic on left/viewer-right eye
-    addDecorCyl(
-      upperBodyPivot,
-      `op_opticHousing_${id}`,
-      0.065,
-      0.075,
-      new Vector3(0.065, 0.935, 0.175),
-      palette.gunLightMat,
-      new Vector3(Math.PI * 0.5, 0, 0)
-    );
-    addDecorCyl(
-      upperBodyPivot,
-      `op_opticGlow_${id}`,
-      0.015,
-      0.052,
-      new Vector3(0.065, 0.935, 0.205),
-      palette.visorMat,
-      new Vector3(Math.PI * 0.5, 0, 0)
-    );
-    addDecorBox(
-      upperBodyPivot,
-      `op_respirator_${id}`,
-      { width: 0.24, height: 0.12, depth: 0.075 },
-      new Vector3(0, 0.815, 0.148),
-      palette.plateMat
-    );
-    for (const gx of [-0.21, -0.105, 0.105, 0.21]) {
-      addDecorBox(
-        upperBodyPivot,
-        `op_ghillieLayer_${id}_${gx}`,
-        { width: 0.105, height: 0.028, depth: 0.42 },
-        new Vector3(gx, 0.74, -0.02),
-        palette.odMat,
-        new Vector3(0.12, 0, gx * 0.45)
-      );
-    }
-    addDecorBox(
-      upperBodyPivot,
-      `op_opticGlint_${id}`,
-      { width: 0.018, height: 0.018, depth: 0.012 },
-      new Vector3(0.09, 0.943, 0.213),
-      palette.visorMat
-    );
-  }
-
-  // --- Articulated Arms + Elbow Pads + Gloves ---
-  const armWidth =
-    characterId === 'vanguard' ? 0.112 : characterId === 'breacher' ? 0.155 : 0.135;
-  const sleeveMat =
-    characterId === 'marksman'
-      ? palette.hoodClothMat
-      : characterId === 'breacher'
-        ? palette.heavyArmorMat
-        : palette.gearMat;
-
-  addDecorBox(
-    upperBodyPivot,
-    `op_armR_up_${id}`,
-    { width: armWidth, height: armWidth, depth: 0.24 },
-    new Vector3(characterId === 'vanguard' ? 0.3 : 0.34, 0.51, 0.09),
-    sleeveMat,
-    new Vector3(0.32, -0.14, 0)
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_elbowR_${id}`,
-    { width: armWidth * 0.85, height: 0.09, depth: 0.1 },
-    new Vector3(characterId === 'vanguard' ? 0.3 : 0.34, 0.43, 0.19),
-    palette.plateMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_armR_fore_${id}`,
-    { width: armWidth * 0.88, height: armWidth * 0.88, depth: 0.27 },
-    new Vector3(0.28, 0.46, 0.29),
-    characterId === 'breacher' ? palette.plateMat : sleeveMat,
-    new Vector3(-0.08, -0.22, 0)
-  );
-
-  addDecorBox(
-    upperBodyPivot,
-    `op_armL_up_${id}`,
-    { width: armWidth, height: armWidth, depth: 0.25 },
-    new Vector3(characterId === 'vanguard' ? -0.28 : -0.32, 0.49, 0.1),
-    sleeveMat,
-    new Vector3(0.28, 0.35, 0)
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_elbowL_${id}`,
-    { width: armWidth * 0.85, height: 0.09, depth: 0.1 },
-    new Vector3(-0.26, 0.43, 0.21),
-    palette.plateMat
-  );
-  addDecorBox(
-    upperBodyPivot,
-    `op_armL_fore_${id}`,
-    { width: armWidth * 0.88, height: armWidth * 0.88, depth: 0.36 },
-    new Vector3(-0.04, 0.45, 0.34),
-    characterId === 'breacher' ? palette.plateMat : sleeveMat,
-    new Vector3(0.06, 0.78, 0)
-  );
-
-  // --- Weapon Assembly + Distinct Third-Person Weapon Silhouettes ---
-  const weaponAssembly = new TransformNode(`op_weapon_${id}`, scene);
-  weaponAssembly.parent = upperBodyPivot;
-  weaponAssembly.position.set(0.24, 0.48, 0.38);
+  // Hit proxies stay in their original frame. Breathing and weapon poses
+  // only affect the decorative assembly below it.
+  const { motion, legLPivot, legRPivot, weaponAssembly } = buildOperatorVisual({
+    root, pivot, upper: upperBodyPivot, bodyMat, headMat, id, characterId,
+    palette, group, menu: !!opts.menu, initialWeaponId: opts.initialWeaponId,
+  });
 
   const charmRoots: Partial<Record<KnifeCharmId, TransformNode>> = {};
   const weaponGroups: Partial<Record<WeaponId, TransformNode>> = {};
@@ -1358,17 +538,9 @@ export function buildOperatorRig(
       cp.position.set(0.026, -0.118, -0.008);
 
       for (const charmKey of Object.keys(KNIFE_CHARMS) as KnifeCharmId[]) {
-        const cfg = KNIFE_CHARMS[charmKey];
         const chRoot = new TransformNode(`w_${id}_ch_${charmKey}`, scene);
         chRoot.parent = cp;
-        const cMat = new PBRMaterial(`w_${id}_chMat_${charmKey}`, scene);
-        cMat.albedoColor = Color3.FromHexString(cfg.accentHex);
-        cMat.metallic = cfg.metallic;
-        cMat.roughness = cfg.roughness;
-        if (cfg.emissiveHex) {
-          cMat.emissiveColor = Color3.FromHexString(cfg.emissiveHex);
-        }
-        chRoot.onDisposeObservable.add(() => cMat.dispose());
+        const cMat = palette.charmMaterial(charmKey);
         addDecorCyl(chRoot, `w_${id}_chRing_${charmKey}`, 0.018, 0.004, new Vector3(0, -0.01, 0), palette.gunLightMat);
         addDecorBox(
           chRoot,
@@ -1399,6 +571,26 @@ export function buildOperatorRig(
       );
     }
 
+    // Combine rigid gun parts in weapon-local coordinates, keeping optics and charms separate.
+    const batches = new Map<Material, Mesh[]>();
+    for (const mesh of wg.getChildMeshes(true)) {
+      if (!(mesh instanceof Mesh) || !mesh.material) continue;
+      const batch = batches.get(mesh.material) ?? [];
+      batch.push(mesh);
+      batches.set(mesh.material, batch);
+    }
+    for (const batch of batches.values()) {
+      if (batch.length < 2) continue;
+      for (const mesh of batch) mesh.parent = null;
+      const merged = Mesh.MergeMeshes(batch, true);
+      if (!merged) {
+        for (const mesh of batch) mesh.parent = wg;
+        continue;
+      }
+      merged.parent = wg;
+      merged.isPickable = merged.checkCollisions = false;
+      merged.renderingGroupId = group;
+    }
     return wg;
   };
 
@@ -1410,15 +602,17 @@ export function buildOperatorRig(
     weaponGroups[wId] = buildWeaponGroup(wId);
   }
 
+  // Bot LOS through smoke uses this exact pre-recoil firing pose. The flash
+  // follows the animated barrel independently of the gameplay anchor.
   const muzzlePoint = new TransformNode(`op_muzzle_${id}`, scene);
-  muzzlePoint.parent = weaponAssembly;
+  muzzlePoint.parent = upperBodyPivot;
 
   const muzzleFlash = MeshBuilder.CreatePolyhedron(
     `op_flash_${id}`,
     { type: 1, size: 0.085 },
     scene
   );
-  muzzleFlash.parent = muzzlePoint;
+  muzzleFlash.parent = weaponAssembly;
   muzzleFlash.material = palette.flashMat;
   muzzleFlash.isPickable = false;
   muzzleFlash.isVisible = false;
@@ -1431,11 +625,22 @@ export function buildOperatorRig(
       }
     }
     const pose = WEAPON_POSE_OFFSETS[weaponId] ?? WEAPON_POSE_OFFSETS.ak47;
-    weaponAssembly.position.copyFrom(pose.pos);
-    weaponAssembly.rotation.y = pose.rotY;
+    motion.setGrip(weaponId);
+    if (opts.menu && weaponId !== 'knife') {
+      weaponAssembly.position.set(0.015, 0.437, 0.349);
+      weaponAssembly.rotation.y = -1.14;
+    } else {
+      weaponAssembly.position.copyFrom(pose.pos);
+      weaponAssembly.rotation.y = pose.rotY;
+    }
 
     const muzzleOffset = WEAPON_MUZZLE_OFFSETS[weaponId] ?? WEAPON_MUZZLE_OFFSETS.ak47;
-    muzzlePoint.position.copyFrom(muzzleOffset);
+    muzzleFlash.position.copyFrom(muzzleOffset);
+    muzzlePoint.position.set(
+      pose.pos.x + Math.sin(pose.rotY) * muzzleOffset.z,
+      pose.pos.y + muzzleOffset.y,
+      pose.pos.z + Math.cos(pose.rotY) * muzzleOffset.z,
+    );
     if (weaponId === 'knife') {
       muzzleFlash.isVisible = false;
     }
@@ -1451,8 +656,10 @@ export function buildOperatorRig(
 
   setWeapon(opts.initialWeaponId);
   setCharm(opts.initialCharmId ?? 'tactical_tag');
+  motion.reset();
 
   return {
+    motion,
     characterId,
     root,
     pivot,

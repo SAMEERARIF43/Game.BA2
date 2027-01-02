@@ -76,6 +76,7 @@ import {
   createOperatorPalette,
   updateOperatorPaletteTeamColor,
 } from './OperatorMeshBuilder';
+import { ModelAssetManager } from './ModelAssetManager';
 import { TacticalEffectsManager, type SmokeCloudEffect } from './tacticalEffects';
 import { PingSystem, resolvePingRaycast } from './PingSystem';
 import { PlayerController } from './PlayerController';
@@ -837,6 +838,7 @@ export class EngineManager {
   }
 
   public previewMap(mapId: MapId): void {
+    ModelAssetManager.clearScene(this.scene);
     this.sessionMode = 'offline';
     this.gameMode = normalizeGameMode(this.settings.selectedGameMode, 'tdm');
     this.mpSnapshot = null;
@@ -907,6 +909,7 @@ export class EngineManager {
     this.closeChatInput(false);
     this.resetCombatArcadeState(true);
     this.remoteRenderer.clear();
+    ModelAssetManager.clearScene(this.scene);
     this.pingSystem.clear();
     this.weapons.setGameMode(mode);
     this.botManager.setGameMode(mode);
@@ -988,6 +991,7 @@ export class EngineManager {
     this.setCustomChatEnabled(true);
     this.closeChatInput(false);
     this.botManager.clearBots();
+    ModelAssetManager.clearScene(this.scene);
     this.pingSystem.clear();
     this.resetCombatArcadeState(true);
     this.mpSnapshot = snapshot;
@@ -1040,12 +1044,14 @@ export class EngineManager {
     const mode = normalizeGameMode(snapshot.mode, 'tdm');
 
     if (snapshot.phase === 'lobby') {
+      if (previousPhase && previousPhase !== 'lobby') ModelAssetManager.clearScene(this.scene);
       this.gameMode = mode;
       this.closeChatInput(false);
       this.setCustomChatEnabled(true);
       this.clearBombVisuals();
       this.lastSentBombInteract = false;
       if (this.mapManager.getCurrentMapId() !== snapshot.mapId) {
+        ModelAssetManager.clearScene(this.scene);
         const def = this.mapManager.loadMap(snapshot.mapId);
         this.applyMapColorGrading(def.exposure, def.contrast);
       }
@@ -1523,6 +1529,7 @@ export class EngineManager {
       team: 'blue',
       palette: this.showcasePalette,
       characterId: this.selectedCharacterId,
+      menu: true,
       buildAllWeapons: true,
       initialWeaponId: this.weapons.getEquippedGunId(),
       initialCharmId: this.weapons.getKnifeCharmId(),
@@ -1555,6 +1562,7 @@ export class EngineManager {
     this.showcaseRimLight?.setEnabled(active);
 
     if (active) {
+      this.showcaseRig.motion.loadVisual();
       const displayWeapon =
         this.menuShowcaseFocus === 'knife' ? 'knife' : this.weapons.getEquippedGunId();
       this.showcaseRig.setWeapon(displayWeapon);
@@ -1567,7 +1575,7 @@ export class EngineManager {
     const lerp = 1 - Math.exp(-8 * dt);
     this.showcasePivot.position.x +=
       (this.showcaseTargetOffsetX - this.showcasePivot.position.x) * lerp;
-    this.showcaseRig.upperBodyPivot.position.y = 0.8 + Math.sin(this.elapsedTime * 1.9) * 0.012;
+    this.showcaseRig.motion.update(dt);
     this.showcaseRig.root.rotation.y =
       Math.PI - 0.34 + Math.sin(this.elapsedTime * 0.6) * 0.16;
   }
@@ -4000,6 +4008,7 @@ export class EngineManager {
     this.onlineSmoke.clear();
     this.tacticalEffects.dispose();
     this.clearBombVisuals();
+    ModelAssetManager.clearScene(this.scene);
     if (this.showcaseRig) {
       this.showcaseRig.root.dispose();
       this.showcaseRig.bodyMat.dispose();
