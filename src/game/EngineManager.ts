@@ -838,7 +838,6 @@ export class EngineManager {
   }
 
   public previewMap(mapId: MapId): void {
-    ModelAssetManager.clearScene(this.scene);
     this.sessionMode = 'offline';
     this.gameMode = normalizeGameMode(this.settings.selectedGameMode, 'tdm');
     this.mpSnapshot = null;
@@ -909,15 +908,11 @@ export class EngineManager {
     this.closeChatInput(false);
     this.resetCombatArcadeState(true);
     this.remoteRenderer.clear();
-    ModelAssetManager.clearScene(this.scene);
     this.pingSystem.clear();
     this.weapons.setGameMode(mode);
     this.botManager.setGameMode(mode);
 
-    const def =
-      this.mapManager.getCurrentMapId() === mapId
-        ? this.mapManager.getCurrentDefinition()
-        : this.mapManager.loadMap(mapId);
+    const def = this.mapManager.loadMatchMap(mapId);
 
     this.applyMapColorGrading(def.exposure, def.contrast);
     this.audio.setAmbientEnvironment(def.id);
@@ -991,16 +986,12 @@ export class EngineManager {
     this.setCustomChatEnabled(true);
     this.closeChatInput(false);
     this.botManager.clearBots();
-    ModelAssetManager.clearScene(this.scene);
     this.pingSystem.clear();
     this.resetCombatArcadeState(true);
     this.mpSnapshot = snapshot;
     this.mpPaused = !requestLock;
 
-    const def =
-      this.mapManager.getCurrentMapId() !== snapshot.mapId
-        ? this.mapManager.loadMap(snapshot.mapId)
-        : this.mapManager.getCurrentDefinition();
+    const def = this.mapManager.loadMatchMap(snapshot.mapId);
     this.applyMapColorGrading(def.exposure, def.contrast);
     this.audio.setAmbientEnvironment(snapshot.mapId);
     this.soundGeometry.load(this.scene, this.player.collider);
@@ -1044,14 +1035,13 @@ export class EngineManager {
     const mode = normalizeGameMode(snapshot.mode, 'tdm');
 
     if (snapshot.phase === 'lobby') {
-      if (previousPhase && previousPhase !== 'lobby') ModelAssetManager.clearScene(this.scene);
+      if (previousPhase && previousPhase !== 'lobby') this.mapManager.releaseMatchAssets();
       this.gameMode = mode;
       this.closeChatInput(false);
       this.setCustomChatEnabled(true);
       this.clearBombVisuals();
       this.lastSentBombInteract = false;
       if (this.mapManager.getCurrentMapId() !== snapshot.mapId) {
-        ModelAssetManager.clearScene(this.scene);
         const def = this.mapManager.loadMap(snapshot.mapId);
         this.applyMapColorGrading(def.exposure, def.contrast);
       }

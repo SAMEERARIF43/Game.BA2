@@ -50,6 +50,9 @@ export default defineConfig(({ mode }) => {
             }
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('@babylonjs/loaders/')) return undefined;
+            // WebGL doesn't need WebGPU shaders. Keep optional glTF codecs lazy, too.
+            if (id.includes('/@babylonjs/core/ShadersWGSL/')) return 'webgpu-shaders';
+            if (id.includes('/@babylonjs/core/Meshes/Compression/') || id.endsWith('/textureProcessor.js')) return undefined;
             if (id.includes('@babylonjs')) {
               return 'babylon';
             }

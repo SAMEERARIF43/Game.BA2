@@ -13,6 +13,8 @@ import { buildIndustrialMap, INDUSTRIAL_MAP_DEF } from './industrialMap';
 import { MapBuildContext } from './mapHelpers';
 import { BuiltMapResources, MapDefinition, MapId } from './types';
 import { buildUrbanMap, URBAN_MAP_DEF } from './urbanMap';
+import { ModelAssetManager } from '../game/ModelAssetManager';
+import { mountUrbanProps } from './urbanPropAssets';
 
 export const MAP_REGISTRY: Record<MapId, MapDefinition> = {
   urban: URBAN_MAP_DEF,
@@ -37,6 +39,7 @@ export class MapManager {
 
   private activeMapId: MapId | null = null;
   private activeResources: BuiltMapResources | null = null;
+  private matchAssets: ModelAssetManager | null = null;
   private skyDome: Mesh | null = null;
   private cloudDriftEnabled = false;
   private staticGeometryStats = { beforeMeshCount: 0, afterMeshCount: 0, mergedGroupCount: 0 };
@@ -130,8 +133,25 @@ export class MapManager {
     return def;
   }
 
+  // A preview also builds Urban Strike. Only actual matches opt into streaming.
+  public loadMatchMap(mapId: MapId): MapDefinition {
+    const def = this.activeMapId === mapId ? this.getCurrentDefinition() : this.loadMap(mapId);
+    if (def.id === 'urban' && this.activeResources && !this.matchAssets) {
+      this.matchAssets = ModelAssetManager.forScene(this.scene);
+      void mountUrbanProps(this.activeResources.nodes, this.matchAssets, this.shadowGenerator);
+    }
+    return def;
+  }
+
+  public releaseMatchAssets(): void {
+    if (this.matchAssets) this.matchAssets.clear();
+    else ModelAssetManager.clearScene(this.scene);
+    this.matchAssets = null;
+  }
+
   public disposeCurrentMap(): void {
     if (!this.activeResources) return;
+    this.releaseMatchAssets();
 
     this.scene.environmentTexture = null;
 

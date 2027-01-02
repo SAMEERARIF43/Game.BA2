@@ -24,7 +24,7 @@ let registration: Promise<void> | undefined;
 
 // Keep the loader entirely outside the entry graph. Blender exports must embed
 // all images and buffers; never follow secondary URIs or pull codecs from a CDN.
-async function decode(scene: Scene, bytes: Uint8Array): Promise<AssetContainer | null> {
+async function decode(scene: Scene, bytes: Uint8Array, signal: AbortSignal): Promise<AssetContainer | null> {
   if (import.meta.env?.GLB_ENABLED === false) return null;
   if (bytes.length < 20 || bytes.length > MAX_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -60,7 +60,7 @@ async function decode(scene: Scene, bytes: Uint8Array): Promise<AssetContainer |
     });
   await registration;
   const { LoadAssetContainerAsync } = await import('@babylonjs/core/Loading/sceneLoader');
-  if (scene.isDisposed) return null;
+  if (scene.isDisposed || signal.aborted) return null;
   return LoadAssetContainerAsync(bytes, scene, {
     pluginExtension: '.glb',
     pluginOptions: { gltf: { animationStartMode: 0 } },
@@ -70,9 +70,18 @@ async function decode(scene: Scene, bytes: Uint8Array): Promise<AssetContainer |
 type ReadModel = (url: string, signal: AbortSignal) => Promise<Uint8Array | null>;
 
 const readModel: ReadModel = async (url, signal) => {
-  const response = await fetch(url, { mode: 'same-origin', redirect: 'error', signal });
-  if (!response.ok || Number(response.headers.get('content-length')) > MAX_BYTES) return null;
-  return new Uint8Array(await response.arrayBuffer());
+  const request = new AbortController();
+  const abort = () => request.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, 15000);
+  try {
+    const response = await fetch(url, { mode: 'same-origin', redirect: 'error', signal: request.signal });
+    if (!response.ok || Number(response.headers.get('content-length')) > MAX_BYTES) return null;
+    return new Uint8Array(await response.arrayBuffer());
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', abort);
+  }
 };
 
 function normalize(root: TransformNode, spec: ModelSpec): boolean {
@@ -174,7 +183,7 @@ export class ModelAssetManager {
   private async load(url: string, signal: AbortSignal): Promise<AssetContainer | null> {
     const data = await this.read(url, signal);
     if (!data || signal.aborted) return null;
-    const container = await decode(this.scene, data);
+    const container = await decode(this.scene, data, signal);
     if (container && (signal.aborted || this.scene.isDisposed || !container.meshes.length)) {
       container.dispose();
       return null;

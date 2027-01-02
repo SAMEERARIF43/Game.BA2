@@ -1,6 +1,7 @@
 import type { CharacterId } from './types';
 
-export type ModelId = CharacterId | 'rifle' | 'vehicle';
+export type UrbanPropId = 'armoredTruck' | 'patrolVan' | 'jersey36' | 'checkpoint34';
+export type ModelId = CharacterId | 'rifle' | 'vehicle' | UrbanPropId;
 export interface ModelSpec {
   readonly glbUrl: string | null;
   readonly height: number;
@@ -15,6 +16,10 @@ export const modelManifest: Readonly<Record<ModelId, ModelSpec>> = {
   marksman: { glbUrl: null, height: 1.85 },
   rifle: { glbUrl: null, height: 0.28 },
   vehicle: { glbUrl: null, height: 2.4 },
+  armoredTruck: { glbUrl: '/models/urban-armored-truck.glb', height: 2.03 },
+  patrolVan: { glbUrl: '/models/urban-patrol-van.glb', height: 2.03 },
+  jersey36: { glbUrl: '/models/urban-jersey-36.glb', height: 1.16 },
+  checkpoint34: { glbUrl: '/models/urban-checkpoint-34.glb', height: 1.16 },
 };
 
 export function isModelUrl(value: unknown): value is string {
